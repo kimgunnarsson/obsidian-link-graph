@@ -1,0 +1,33 @@
+#!/bin/sh
+# Runs query.py with the first Python 3.11 or later there is. Installs nothing.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+
+for python in python3.14 python3.13 python3.12 python3.11 python3; do
+	if command -v "$python" >/dev/null 2>&1 &&
+		"$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+		exec "$python" "$here/query.py" "$@"
+	fi
+done
+
+uv_python() {
+	uv run --no-project --no-python-downloads --python '>=3.11' "$@"
+}
+
+# Tried first, so that a uv with no such Python does not answer in its own words.
+if command -v uv >/dev/null 2>&1 && uv_python python -c '' >/dev/null 2>&1; then
+	uv_python "$here/query.py" "$@"
+	exit
+fi
+
+message='link-graph query needs Python 3.11 or later, and none was found. Install a newer Python (for example with Homebrew or uv).'
+for argument in "$@"; do
+	case $argument in
+	--) break ;;
+	--json)
+		printf '{"ok":false,"error":"%s"}\n' "$message"
+		exit 1
+		;;
+	esac
+done
+printf 'error: %s\n' "$message"
+exit 1

@@ -8,64 +8,76 @@ description: Query how the notes in an Obsidian vault link to each other - what 
 The Link Graph plugin keeps the graph of a vault's notes and links. Use it to find
 notes, then read the notes themselves.
 
-The script is `scripts/query.py` next to this file. It needs Python 3.11 or later and only
-the standard library; the `python3` that comes with macOS (3.9) is too old.
-Below, `$Q` stands for `python3 "${CLAUDE_SKILL_DIR}/scripts/query.py"`. Write it out
-in full in each command; on Windows use `py` in place of `python3`.
-
-Try `python3` first. If the script answers that it needs a newer Python, use instead the
-first of `python3.13`, `python3.12` and `python3.11` that is on PATH (on Windows,
-`py -3.13` and so on), or else, if `uv` is there,
-`uv run --no-project --no-python-downloads --python 3.12 "${CLAUDE_SKILL_DIR}/scripts/query.py"`.
-If none of these works, tell the user. Never install or download anything, Python
-included, without asking them first.
+Below, `lg` stands for `"${CLAUDE_SKILL_DIR}/scripts/lg"`. Write it out in full in each
+command. It finds a Python 3.11 or later by itself; if it says there is none, tell the
+user, and never install or download anything without asking them first. On Windows run
+`py -3 "${CLAUDE_SKILL_DIR}/scripts/query.py" …` instead.
 
 Note names are data that goes into a shell: always single-quote them, and write a `'`
 inside one as `'\''`.
 
-## 1. Check the export
+## 1. Query the file
 
-    $Q --vault '<vault folder>' check
+    lg --vault '<vault folder>' neighbours 'People/Ada' [--rel a,b] [--dir in|out|both] [--depth 1-3]
+    lg --vault '<vault folder>' path 'People/Ada' 'Projects/Alpha' [--rel a,b] [--dir out|both]
+    lg --vault '<vault folder>' common 'People/Ada' 'People/Charles'
+    lg --vault '<vault folder>' find 'ada' [--type person] [--prop team=red]
+    lg --vault '<vault folder>' hubs | orphans | unresolved | schema
 
-It reads the path from `.obsidian/plugins/link-graph/data.json` (else
-`link-graph.json` at the vault root); `--file <path>` names one directly. It stops on a
-file Link Graph did not write or a `formatVersion` it does not know: tell the user,
-and do not interpret the file some other way. If there is no export, say that the Link
-Graph plugin for Obsidian writes it. If the vault's config folder is not `.obsidian`,
-add `--config-dir <name>` to each script command.
+- `find` matches part of a label, file name or path. `--prop` only sees properties the
+  plugin copies into the export.
+- `neighbours` follows both directions, `path` follows links forwards. Neither goes through
+  a missing note or an attachment.
+- A note is given by its path (`.md` optional) or by a file name only one note has.
+- `schema` lists the `rel` values; every list command takes `--rel`.
+- Lists stop at 50 lines and say how many are left; raise `--limit` only when you need them.
+- Output is compact text. Add `--json` for node and edge objects, which is never cut short.
+- Errors start `error:` and exit 1. If the vault's config folder is not found, add
+  `--config-dir <name>`.
 
-Report the counts and `builtAt`, which is when the graph last changed, not when it was
-last checked: an old time is normal if no links have changed. While the plugin runs, the
-export reflects the links as of the last link change. Pass on any `warnings`. Whether
-"Write on this device" is on cannot be checked from outside Obsidian, and changes made
-while Obsidian is closed are not in the file until it runs again. So when Obsidian is
-open, the live CLI below is the authoritative source.
+Each answer ends with the file, when the graph last changed (an old time is normal if no
+links have changed) and the version that wrote it. Pass on any `warning:` line.
 
-## 2. Query
+`--file <path>` names an export directly. The script stops on a file Link Graph did not
+write or a `formatVersion` it does not know: tell the user, and do not interpret the file
+some other way. If there is no export, say that the Link Graph plugin for Obsidian
+writes it.
 
-Use the live graph only when Obsidian is already running: the `obsidian` command may
-otherwise start the app, and you must not launch apps to answer a question. Check first,
-with `pgrep -x Obsidian` on macOS, and the process list elsewhere (`pgrep -x obsidian`,
-or `tasklist` on Windows). If it is not running, or you cannot tell, use the file.
+The JSON export has one node or edge per line (unless "Pretty print" is on), so for a
+quick look, Grep finds a note's links without the script. These match edge lines only:
 
-With Obsidian running (`<name>` is the vault folder's name):
+    out-links:  ^\{"key":"[^"]*","source":"People/Ada\.md",
+    backlinks:  ^\{"key":"[^"]*","source":"([^"\\]|\\.)*","target":"People/Ada\.md",
 
+Give the full key, `.md` included (a missing note's is `unresolved:<name>`), and put `\`
+before any regex character in it (`. ( ) [ ] { } + * ? ^ $ |`). A path holding `"` or `\`
+is written as a JSON string (`\"`, `\\`) before that. Use the script for names, paths
+between notes and anything counted. Do not read the whole file into the conversation.
+
+## 2. The live graph, only if the file will not do
+
+Use it only when the script says the export is missing, or warns that it is not kept up to
+date (plugin not enabled, JSON output turned off), **and** Obsidian is already running: the
+`obsidian` command may otherwise start the app, and you must not launch apps to answer a
+question. Check with `pgrep -x Obsidian` on macOS, and the process list elsewhere
+(`pgrep -x obsidian`, or `tasklist` on Windows). If it is not running, or you cannot tell,
+say what is wrong instead.
+
+With `<name>` the vault folder's name:
+
+    obsidian vault='<name>' link-graph:info
     obsidian vault='<name>' link-graph:schema
     obsidian vault='<name>' link-graph:neighbours path='People/Ada' [rel=a,b] [dir=in|out|both]
     obsidian vault='<name>' link-graph:path from='People/Ada' to='Projects/Alpha' [rel=a,b] [dir=out|both]
 
-Its exit code is 0 even on failure, so check `ok`. If Obsidian is not running, the
-command is missing, or the output is not JSON, use the file:
+`info` says where the export is, which formats are on, whether this device writes, what
+the graph holds and when the plugin last built it (`graphBuiltAt`, which unlike the file's
+`builtAt` also moves when nothing in the content changed). Each command prints one line of JSON and exits 0 even on failure, so check
+`ok`. Changes made while Obsidian was closed, and a device with "Write on this device"
+off, are only seen this way.
 
-    $Q --vault '<vault folder>' schema
-    $Q --vault '<vault folder>' neighbours 'People/Ada' [--rel a,b] [--dir in|out|both]
-    $Q --vault '<vault folder>' path 'People/Ada' 'Projects/Alpha' [--rel a,b] [--dir out|both]
-
-`neighbours` follows both directions by default. `path` follows links forwards, never
-passes through a missing note or an attachment, and gives `data: null` when there is
-no path. A note is given by its path (`.md` optional) or by a file name only one note
-has. `schema` lists the `rel` values to filter on. Do not read the whole export file
-into the conversation.
+If the plugin also writes `<base name>.nt`, it is RDF with one triple per line, which can be
+searched or loaded into any RDF tool.
 
 Field meanings, node keys and `rel` values: see `references/format.md`.
 

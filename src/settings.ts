@@ -1,7 +1,11 @@
 import { App, normalizePath, Notice, PluginSettingTab, Setting } from 'obsidian';
+import { baseIriError } from './iri';
 import type LinkGraphPlugin from './main';
+import { parseMappings } from './mappings';
 import {
 	DEFAULT_SETTINGS,
+	FORMAT_KEYS,
+	FormatKey,
 	lines,
 	MAX_WAIT_MS,
 	Settings,
@@ -49,6 +53,10 @@ export class LinkGraphSettingTab extends PluginSettingTab {
 		this.format('CSV', 'Two files, for nodes and edges.', 'formatCsv');
 		this.format('GraphML', '', 'formatGraphml');
 		this.format('GEXF', 'For Gephi.', 'formatGexf');
+		this.format('N-Triples', 'For RDF tools.', 'formatNtriples');
+		this.format('JSON-LD', 'For RDF tools.', 'formatJsonld');
+
+		this.linkedData();
 
 		new Setting(el).setName('Scope').setHeading();
 		el.createEl('p', {
@@ -131,7 +139,7 @@ export class LinkGraphSettingTab extends PluginSettingTab {
 	private format(
 		name: string,
 		desc: string,
-		key: 'formatJson' | 'formatCsv' | 'formatGraphml' | 'formatGexf',
+		key: FormatKey,
 	) {
 		new Setting(this.containerEl)
 			.setName(name)
@@ -139,13 +147,49 @@ export class LinkGraphSettingTab extends PluginSettingTab {
 			.addToggle((t) =>
 				t.setValue(this.plugin.store.draft[key]).onChange((value) => {
 					this.plugin.store.edit(key, value);
-					const { formatJson, formatCsv, formatGraphml, formatGexf } =
-						this.plugin.store.draft;
-					if (formatJson || formatCsv || formatGraphml || formatGexf) return;
+					if (FORMAT_KEYS.some((k) => this.plugin.store.draft[k])) return;
 					new Notice('At least one output format must stay on');
 					t.setValue(true);
 				}),
 			);
+	}
+
+	private linkedData() {
+		const el = this.containerEl;
+		const { store } = this.plugin;
+		new Setting(el).setName('Linked data').setHeading();
+
+		const baseDesc = 'What every IRI starts with. An http or https address ending in /.';
+		const base = new Setting(el).setName('Base IRI').setDesc(baseDesc);
+		base.addText((t) =>
+			t
+				.setPlaceholder(DEFAULT_SETTINGS.baseIri)
+				.setValue(store.draft.baseIri)
+				.onChange((value) => {
+					const given = value.trim() || DEFAULT_SETTINGS.baseIri;
+					const error = baseIriError(given);
+					base.setDesc(error ? `Not saved: ${error}.` : baseDesc);
+					if (error) store.discard('baseIri');
+					else store.edit('baseIri', given);
+					// What a mapping may point at depends on the base.
+					mappings.setDesc(mappingDesc(store.draft.ldMappings));
+				}),
+		);
+
+		const mappingDesc = (given: string[]) => {
+			const { errors } = parseMappings(given, store.draft.baseIri);
+			const help = 'One per line, such as "prefix p = IRI" or "rel:name = p:term".';
+			return errors.length ? `Ignored: ${errors.join('; ')}` : help;
+		};
+		const mappings = new Setting(el)
+			.setName('Mappings')
+			.setDesc(mappingDesc(store.draft.ldMappings));
+		mappings.addTextArea((t) =>
+			t.setValue(store.draft.ldMappings.join('\n')).onChange((value) => {
+				store.edit('ldMappings', lines(value));
+				mappings.setDesc(mappingDesc(lines(value)));
+			}),
+		);
 	}
 
 	private text(name: string, desc: string, key: 'labelProperty' | 'typeProperty') {

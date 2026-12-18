@@ -1,3 +1,4 @@
+import { DEFAULT_BASE_IRI, validBaseIri } from './iri';
 import type { ScopeRules } from './scope';
 
 export interface BuildOptions extends ScopeRules {
@@ -23,6 +24,12 @@ export interface Settings extends BuildOptions {
 	formatCsv: boolean;
 	formatGraphml: boolean;
 	formatGexf: boolean;
+	formatNtriples: boolean;
+	formatJsonld: boolean;
+	/** What every IRI in the linked-data files starts with. */
+	baseIri: string;
+	/** Lines mapping link and note types to other vocabularies. */
+	ldMappings: string[];
 	waitMs: number;
 }
 
@@ -33,6 +40,10 @@ export const DEFAULT_SETTINGS: Settings = {
 	formatCsv: false,
 	formatGraphml: false,
 	formatGexf: false,
+	formatNtriples: false,
+	formatJsonld: false,
+	baseIri: DEFAULT_BASE_IRI,
+	ldMappings: [],
 	include: [],
 	exclude: [],
 	propertyLinks: true,
@@ -67,6 +78,24 @@ export const lines = (text: string) =>
 		.map((s) => s.trim())
 		.filter(Boolean);
 
+export const FORMAT_KEYS = [
+	'formatJson',
+	'formatCsv',
+	'formatGraphml',
+	'formatGexf',
+	'formatNtriples',
+	'formatJsonld',
+] as const;
+
+export type FormatKey = (typeof FORMAT_KEYS)[number];
+
+const anyFormatBesidesJson = (settings: Settings) =>
+	FORMAT_KEYS.some((key) => key !== 'formatJson' && settings[key]);
+
+/** JSON is written when it is on, and also when nothing else is. */
+export const writesJson = (settings: Settings) =>
+	settings.formatJson || !anyFormatBesidesJson(settings);
+
 /** Settings from data.json, which may have been edited by hand or by sync. */
 export function coerceSettings(raw: unknown, normalize: (path: string) => string): Settings {
 	const input = (raw ?? {}) as Record<string, unknown>;
@@ -89,8 +118,8 @@ export function coerceSettings(raw: unknown, normalize: (path: string) => string
 	settings.waitMs = Number.isFinite(settings.waitMs)
 		? Math.min(Math.max(settings.waitMs, 0), MAX_WAIT_MS)
 		: DEFAULT_SETTINGS.waitMs;
-	const { formatCsv, formatGraphml, formatGexf } = settings;
-	if (!(formatCsv || formatGraphml || formatGexf)) settings.formatJson = true;
+	if (!anyFormatBesidesJson(settings)) settings.formatJson = true;
+	if (!validBaseIri(settings.baseIri)) settings.baseIri = DEFAULT_BASE_IRI;
 	settings.outputPath =
 		validOutputPath(settings.outputPath, normalize) ?? DEFAULT_SETTINGS.outputPath;
 	return settings;

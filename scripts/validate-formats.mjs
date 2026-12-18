@@ -76,7 +76,8 @@ try {
 			contents: `
 				export { fixtureGraph, tokenNotes } from './tests/fixtures/graph';
 				export { outputFiles } from './src/formats';
-				export { DEFAULT_SETTINGS } from './src/options';`,
+				export { DEFAULT_SETTINGS } from './src/options';
+				export { tortureGraph, mappedSettings } from './tests/fixtures/linked';`,
 			resolveDir: root,
 			loader: 'ts',
 		},
@@ -86,12 +87,15 @@ try {
 		outfile: bundle,
 		logLevel: 'warning',
 	});
-	const { fixtureGraph, tokenNotes, outputFiles, DEFAULT_SETTINGS } = await import(pathToFileURL(bundle).href);
+	const found = await import(pathToFileURL(bundle).href);
+	const { fixtureGraph, tokenNotes, outputFiles, DEFAULT_SETTINGS } = found;
 	const settings = {
 		...DEFAULT_SETTINGS,
 		formatCsv: true,
 		formatGraphml: true,
 		formatGexf: true,
+		formatNtriples: true,
+		formatJsonld: true,
 	};
 	const header = { pluginVersion: '0.0.0', builtAt: '2026-01-01T00:00:00Z' };
 	const write = (graph, outputPath) => {
@@ -101,6 +105,20 @@ try {
 	};
 	write(fixtureGraph(), 'link-graph.json');
 	write(fixtureGraph(tokenNotes), 'tokens.json');
+
+	// Linked data: names that are awkward in an IRI, and two link types mapped onto one.
+	const { tortureGraph, mappedSettings: mapped } = found;
+	const torture = tortureGraph();
+	for (const [name, options] of [
+		['torture', {}],
+		['mapped', mapped],
+		['pretty', { ...mapped, pretty: true }],
+	]) {
+		const all = { ...settings, ...options, outputPath: `${name}.json` };
+		for (const file of outputFiles(all, torture, header)) {
+			writeFileSync(join(out, file.path), file.content());
+		}
+	}
 
 	const xmllint = (file, schema) =>
 		execFileSync(
@@ -125,11 +143,11 @@ try {
 
 	if (existsSync(python)) {
 		// -I keeps the current folder off Python's import path.
-		execFileSync(python, ['-I', join(root, 'scripts/validate-formats.py'), out], {
-			stdio: 'inherit',
-		});
+		for (const script of ['validate-formats.py', 'validate-ld.py']) {
+			execFileSync(python, ['-I', join(root, 'scripts', script), out], { stdio: 'inherit' });
+		}
 	} else {
-		console.log(`Skipped the networkx check: no ${python}`);
+		console.log(`Skipped the networkx and RDF checks: no ${python}`);
 	}
 } finally {
 	rmSync(out, { recursive: true, force: true });

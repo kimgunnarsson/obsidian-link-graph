@@ -16,6 +16,8 @@ const all: Settings = {
 	formatCsv: true,
 	formatGraphml: true,
 	formatGexf: true,
+	formatNtriples: true,
+	formatJsonld: true,
 };
 const files = (settings = all) => outputFiles(settings, graph, header);
 
@@ -27,6 +29,8 @@ describe('file names', () => {
 			'x/My.Graph.edges.csv',
 			'x/My.Graph.graphml',
 			'x/My.Graph.gexf',
+			'x/My.Graph.nt',
+			'x/My.Graph.jsonld',
 		]);
 		expect(files().map((f) => f.path)).toEqual(allOutputPaths('link-graph.json'));
 	});
@@ -37,6 +41,8 @@ describe('file names', () => {
 		expect(only({})).toEqual(['link-graph.json']);
 		expect(only({ formatJson: false, formatGexf: true })).toEqual(['link-graph.gexf']);
 		expect(only({ formatJson: false })).toEqual(['link-graph.json']);
+		expect(only({ formatJson: false, formatNtriples: true })).toEqual(['link-graph.nt']);
+		expect(only({ formatJson: false, formatJsonld: true })).toEqual(['link-graph.jsonld']);
 		expect(coerceSettings({ formatJson: false }, (p) => p).formatJson).toBe(true);
 	});
 });
@@ -107,6 +113,8 @@ describe('foreign files', () => {
 		'edges.csv': 'source,target,rel,count,subpaths,extra\n',
 		graphml: '<?xml version="1.0"?>\n<graphml></graphml>',
 		gexf: '<?xml version="1.0"?>\n<gexf><meta><creator>Gephi</creator></meta></gexf>',
+		nt: '<https://a/> <https://b/> "c" .\n',
+		jsonld: '{"@graph":[{"@id":"","http://www.w3.org/2000/01/rdf-schema#comment":"mine"}]}',
 	};
 
 	it.each(Object.entries(foreign))('leaves a foreign %s alone', async (suffix, data) => {

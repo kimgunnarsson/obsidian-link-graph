@@ -117,7 +117,15 @@ export default class LinkGraphPlugin extends Plugin {
 		const resolve = (name: string) =>
 			this.app.metadataCache.getFirstLinkpathDest(name, '')?.path ?? null;
 		// The CLI arrived in Obsidian 1.12.2. Older versions get the export only.
-		registerCommands(this, cliCommands(current, resolve), (message, error) =>
+		const state = () => ({
+			pluginVersion: this.manifest.version,
+			vault: this.app.vault.getName(),
+			configDir: this.app.vault.configDir,
+			settings: this.store.committed,
+			writesHere: this.writesHere(),
+			graphBuiltAt: this.graphs.builtAt,
+		});
+		registerCommands(this, cliCommands(current, resolve, state), (message, error) =>
 			console.error(message, error),
 		);
 	}

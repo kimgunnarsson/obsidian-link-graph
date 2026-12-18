@@ -11,7 +11,8 @@ See [Graph view](#graph-view), [Command line](#command-line) and [Agent skill](#
 ## Export file
 
 - Writes `link-graph.json` (configurable) in graphology's serialization format, so
-  `Graph.from(json)` loads it as it is.
+  `Graph.from(json)` loads it as it is. Each node and edge is on a line of its own, so the
+  file can be searched with `grep`; **Pretty print** indents it instead.
 - Each edge has a `rel`: the property the link sits in, `body` for links in the text, or
   `embed`. Identical links are merged and counted in `count`.
 - Read-only towards your notes. The only file it writes is the export. No network calls.
@@ -27,11 +28,14 @@ See [Graph view](#graph-view), [Command line](#command-line) and [Agent skill](#
 On Obsidian 1.12.2 or later, with the command line interface turned on, the graph can be
 queried directly. Older versions get the export file without these commands.
 
+    obsidian link-graph:info
     obsidian link-graph:schema
     obsidian link-graph:neighbours path=People/Ada [rel=<rel,...>] [dir=in|out|both]
     obsidian link-graph:path from=People/Ada to=Projects/Alpha [rel=<rel,...>] [dir=out|both]
 
-`neighbours` follows both directions by default; `path` follows links forwards, and never
+`info` says where the export is, which formats are on, whether this device writes, and
+what the graph holds; its `graphBuiltAt` is when the graph was last built, not when the
+export last changed. `neighbours` follows both directions by default; `path` follows links forwards, and never
 goes through an unresolved note or an attachment on the way. A note can be given by its path (`.md` optional,
 any case) or by a name as you would write it in a wikilink. `rel` is case-sensitive, and an
 unknown one is an error. A value of literally `true` is read as a flag with no value, so write
@@ -55,24 +59,34 @@ into `.claude/`. In Claude Code:
     /plugin marketplace add kimgunnarsson/obsidian-link-graph
     /plugin install link-graph@obsidian-link-graph
 
-The skill is then `link-graph:query`. It asks a running Obsidian through the commands
-above, and otherwise reads the export file with a Python script (standard
-library only, no network calls). It needs **Python 3.11 or later**; the `python3` built
-into macOS (3.9) is not enough, so install a newer one, for example with Homebrew or uv. An agent with the installed plugin runs it as
-`python3 "${CLAUDE_SKILL_DIR}/scripts/query.py"`, which Claude Code fills in; installed
-that way, the script lies in Claude Code's plugin cache. To run it yourself, clone this
-repository and, from its root:
+The skill is then `link-graph:query`. It reads the export file with a Python script
+(standard library only, no network calls), and asks a running Obsidian through the
+commands above only when the file is missing or not kept up to date. It needs
+**Python 3.11 or later**; the `python3` built into macOS (3.9) is not enough, so install a
+newer one, for example with Homebrew or uv. The launcher `skills/query/scripts/lg` finds
+it. To run the queries yourself, clone this repository and, from its root:
 
-    python3 skills/query/scripts/query.py --vault <vault folder> check
-    python3 skills/query/scripts/query.py --vault <vault folder> schema
-    python3 skills/query/scripts/query.py --vault <vault folder> neighbours People/Ada [--rel <rel,...>] [--dir in|out|both]
-    python3 skills/query/scripts/query.py --vault <vault folder> path People/Ada Projects/Alpha [--rel <rel,...>] [--dir out|both]
+    skills/query/scripts/lg --vault <vault folder> schema
+    skills/query/scripts/lg --vault <vault folder> neighbours People/Ada [--depth 1-3] [--dir in|out|both]
+    skills/query/scripts/lg --vault <vault folder> path People/Ada Projects/Alpha [--dir out|both]
+    skills/query/scripts/lg --vault <vault folder> common People/Ada People/Charles
+    skills/query/scripts/lg --vault <vault folder> find ada [--type person] [--prop team=red]
+    skills/query/scripts/lg --vault <vault folder> hubs
+    skills/query/scripts/lg --vault <vault folder> orphans
+    skills/query/scripts/lg --vault <vault folder> unresolved
+    skills/query/scripts/lg --vault <vault folder> check
 
-It answers like the commands, with two differences: the exit code is 1 on an error, and a
-note is found by path or by a file name that only one note has (Obsidian also resolves
-other link forms). Add `--config-dir` if the vault's config folder is not `.obsidian`. What the agent reads from your notes goes to the model you use it with.
-Excluded notes are not in the export, but an agent with access to the vault folder can
-still open them.
+On Windows, run `py -3 skills/query/scripts/query.py` with the same arguments.
+
+The list commands and `path` take `--rel <rel,...>`. Output
+is compact text, with lists cut at 50 lines (`--limit`); `--json` gives the complete answer
+as `{"ok":true,"data":...,"meta":...}`. The exit code is 1 on an error. A note is found by
+path or by a file name that only one note has (Obsidian also resolves other link forms).
+`hubs` and `orphans` count links to and from other notes only. A config folder other than
+`.obsidian` is found if it is the only one holding the plugin's settings (looked for in
+the vault folder itself); `--config-dir` names it otherwise. What the agent reads from
+your notes goes to the model you use it with. Excluded notes are not in the export, but an
+agent with access to the vault folder can still open them.
 
 ## Graph view
 
@@ -159,7 +173,7 @@ come back; a graph embedded in a note needs the note reopened.
 
 ## Output formats
 
-JSON is on by default. CSV, GraphML and GEXF can be turned on in the settings; at least one
+JSON is on by default. CSV, GraphML, GEXF, N-Triples and JSON-LD can be turned on in the settings; at least one
 format stays on. They use the output path's name, in the same folder:
 
 | Format            | Files for `link-graph.json`                    |
@@ -168,6 +182,8 @@ format stays on. They use the output path's name, in the same folder:
 | CSV               | `link-graph.nodes.csv`, `link-graph.edges.csv` |
 | GraphML 1.0       | `link-graph.graphml`                           |
 | GEXF 1.3          | `link-graph.gexf`                              |
+| N-Triples         | `link-graph.nt`                                |
+| JSON-LD 1.1       | `link-graph.jsonld`                            |
 
 All come from the same graph. Nodes have `label`, `type`, `unresolved` and `props`; edges
 have `rel`, `count` and `subpaths`. `props` and `subpaths` are JSON text. In GEXF an edge's
@@ -225,6 +241,63 @@ MATCH (a:Note {id: row.source}), (b:Note {id: row.target})
 MERGE (a)-[l:LINK {rel: row.rel}]->(b)
 SET l.count = toInteger(row.count), l.subpaths = row.subpaths;
 ```
+
+## Linked data
+
+**N-Triples** and **JSON-LD** write the graph as RDF, both off by default. The two files say
+the same triples, with no timestamp:
+
+- each note, attachment and missing note has an `rdfs:label`;
+- the note type is its `rdf:type`;
+- each link is a triple whose predicate is the link type;
+- copied properties, when that setting is on, are literals: text (dates too) as plain
+  strings, numbers as `xsd:integer`, or as `xsd:double` in canonical form (`1.5E0`, to 16 significant
+  digits), booleans as `xsd:boolean`. A list
+  gives one triple per item. Nested objects, nested lists and empty values are left out;
+- one triple, `<base> rdfs:comment "generator: link-graph"`, marks the file.
+
+### IRIs
+
+Every IRI starts with **Base IRI**, by default `https://vault.invalid/`, which resolves
+nowhere. It is an http or https address ending in `/`, without user name, query or fragment. Set your own before merging the files of several vaults.
+
+| What | IRI |
+|---|---|
+| note or attachment | base + its path, as `People/Ada%20Lovelace.md` |
+| missing note | base + `unresolved#` + its name |
+| link type, note type, property | base + `rel#`, `type#` or `prop#` + its name |
+
+Names are normalised to NFC and percent-encoded, keeping only letters, marks, digits and
+`- . _ ~` (and `/` between folders). Renaming or moving a note changes its IRI. Names that
+differ only in Unicode normalisation share one IRI, as do links to a missing note that
+differ only in letter case.
+
+### Mappings
+
+To use another vocabulary for a link or note type, add lines under **Mappings**:
+
+    prefix skos = http://www.w3.org/2004/02/skos/core#
+    prefix schema = https://schema.org/
+    rel:related = skos:related
+    rel:owner = schema:owner
+    type:person = schema:Person
+
+A term is a full IRI or `prefix:name` with a declared prefix. The prefixes `rel`, `prop`,
+`type`, `label`, `xsd` and common URI schemes are reserved. A full IRI whose scheme is
+also a declared prefix (`ex://…` beside `prefix ex`) is ambiguous and refused. Nothing
+can be mapped to `rdf:type`, `rdfs:label`, `rdfs:comment` or the export's own `rel#`,
+`type#`, `prop#` and `unresolved#` IRIs. A line that cannot be used is shown in the setting,
+with the reason, and ignored.
+
+### What is dropped
+
+A link's count and the headings or blocks it points to are not written. Links that come to
+say the same thing, such as two link types mapped to one term, are one triple.
+
+### SPARQL
+
+The plugin has no query engine for RDF. Load the `.nt` file into a tool that has one, such
+as Apache Jena, Oxigraph or rdflib. Every Turtle reader accepts it too.
 
 ## Exclusion
 

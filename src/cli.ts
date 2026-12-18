@@ -1,5 +1,6 @@
 import type { MultiDirectedGraph } from 'graphology';
 import type { CliData, CliFlags, CliHandler } from 'obsidian';
+import { info, PluginState } from './info';
 import { Direction, neighbours, Resolve, schema, shortestPath } from './query';
 
 export interface CliCommand {
@@ -57,6 +58,8 @@ const relFlag = { value: '<rel,...>', description: 'Only follow these link types
 export function cliCommands(
 	graph: () => MultiDirectedGraph | null,
 	resolve?: Resolve,
+	/** Read after `graph`, so that its build time is that of the graph at hand. */
+	state?: () => PluginState,
 ): CliCommand[] {
 	const command = (
 		name: string,
@@ -83,7 +86,7 @@ export function cliCommands(
 		},
 	});
 
-	return [
+	const commands = [
 		command('schema', 'Counts of notes, note types and link types', null, (g) => schema(g)),
 		command(
 			'neighbours',
@@ -122,6 +125,14 @@ export function cliCommands(
 				),
 		),
 	];
+	if (state) {
+		commands.push(
+			command('info', 'Where the export is and what the graph holds', null, (g) =>
+				info(g, state()),
+			),
+		);
+	}
+	return commands;
 }
 
 /** `Plugin.registerCliHandler`, which is missing before Obsidian 1.12.2. */

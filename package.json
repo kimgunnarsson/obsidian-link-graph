@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-link-graph",
-	"version": "0.0.1",
+	"version": "0.0.2",
 	"description": "Typed link graph of your vault: a graph view for Bases, an export file that stays up to date, and command-line queries.",
 	"main": "main.js",
 	"type": "module",
@@ -18,6 +18,7 @@
 	"devDependencies": {
 		"@eslint/js": "^9.39.4",
 		"@types/d3-force": "^3.0.10",
+		"@types/jsonld": "^1.5.15",
 		"@types/node": "^22.15.17",
 		"esbuild": "^0.28.0",
 		"eslint": "^9.39.4",
@@ -25,9 +26,11 @@
 		"globals": "^17.6.0",
 		"graphology-types": "^0.24.8",
 		"jiti": "^2.6.1",
+		"jsonld": "^9.0.0",
 		"obsidian": "latest",
 		"typescript": "^5.8.3",
 		"typescript-eslint": "^8.59.1",
+		"validate-iri": "^1.0.1",
 		"vitest": "^5.1.2"
 	},
 	"dependencies": {

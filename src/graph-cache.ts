@@ -8,6 +8,7 @@ export class GraphCache {
 	private graph: MultiDirectedGraph | null = null;
 	private stale = true;
 	private builds = 0;
+	private built = '';
 	private listeners = new Set<(event: GraphEvent) => void>();
 
 	constructor(private build: () => MultiDirectedGraph) {}
@@ -15,6 +16,11 @@ export class GraphCache {
 	/** Changes with every build. */
 	get version(): number {
 		return this.builds;
+	}
+
+	/** ISO 8601 time of the last build, or '' before the first. */
+	get builtAt(): string {
+		return this.built;
 	}
 
 	/** Builds on demand, without telling listeners: they already heard it was stale. */
@@ -58,6 +64,7 @@ export class GraphCache {
 		this.graph = this.build();
 		this.stale = false;
 		this.builds++;
+		this.built = new Date().toISOString();
 		return this.graph;
 	}
 

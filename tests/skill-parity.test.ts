@@ -76,7 +76,7 @@ const argv = ({ command, params }: Case, file: string) => {
 	const options = Object.entries(flags).map(([name, v]) => `--${name}=${v}`);
 	// `--` only where there is something after it.
 	const rest = positional.length > 0 ? ['--', ...positional] : [];
-	return ['--file', file, command, ...options, ...rest];
+	return ['--file', file, '--json', command, ...options, ...rest];
 };
 
 /** Many runs in one interpreter, as the script itself would answer each. */
@@ -114,7 +114,11 @@ describe('the skill’s query script', () => {
 		const expected = all.map(({ command, params }) =>
 			commands.get(`link-graph:${command}`)!.run(params),
 		);
-		const actual = python(all.map((one) => argv(one, file)));
+		// The script adds `meta`, which the plugin's commands do not have.
+		const actual = python(all.map((one) => argv(one, file))).map((line) => {
+			const at = line.lastIndexOf(',"meta":{"file":');
+			return at < 0 ? line : `${line.slice(0, at)}}`;
+		});
 		const differing = all.flatMap((one, i) =>
 			actual[i] === expected[i] ? [] : [{ one, cli: expected[i], script: actual[i] }],
 		);

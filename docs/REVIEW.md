@@ -69,3 +69,250 @@ I am flagging it only because item 2 asked for rename-only changes. It matches t
   - Marketplace `obsidian-link-graph` / plugin `link-graph` match the README install commands.
   - `origin` points at the public `obsidian-link-graph` repo.
 - **Docs:** all three `docs/` files carry the carried-over header. The README section anchors (`#graph-view`, `#command-line`, `#agent-skill`) exist.
+
+# 0.0.2 part A review
+
+Reviewed 2026-12-18: the uncommitted working tree compared with `2bda86e` (0.0.1), code only. I did not use the test vault and edited no source files.
+
+## Checks run
+
+| Check | Result |
+|---|---|
+| `npm run build` | passes |
+| `npx vitest run` | 24 files, 289 tests pass |
+| `npm run lint` | 0 errors, 1 warning, the same one as in 0.0.1 |
+| `npm run test:skill` | 31 tests OK |
+| `claude plugin validate .` | passes |
+| `dash -n scripts/lg` | parses; no bashisms found |
+| Launcher by hand | Copied to a folder with a space in its name and run with a reduced PATH: the uv fallback works and exit codes pass through. With no Python it prints the JSON error and exits 1 |
+| query.py by hand | A crafted graph tested `--depth 1–4`, `--limit`, hubs, orphans, unresolved (with and without `--rel`), common (`--dir both`/`out`), find, and labels holding `\n`, U+2028, U+0085 and ESC |
+
+## Findings
+
+### 1. should-fix: the uv fallback asks for exactly Python 3.12
+`skills/query/scripts/lg:13`: `uv run … --python 3.12`. uv reads `3.12` as `==3.12.*`. Take a machine whose only Python 3.11 or later is managed by uv, with a version other than 3.12 (3.11, 3.13 or 3.14). It fails even though a suitable Python is installed.
+It then prints uv's own non-JSON error, for example "No interpreter found for Python 3.12 … downloads are set to 'never'", and the exit code is uv's.
+Separately, the loop tries `python3.13 python3.12 python3.11 python3`. A Mac whose `python3` is the system 3.9 and whose only newer Python is `python3.14` therefore skips to uv.
+**Fix:**
+- Use `--python '>=3.11'`.
+- Try `python3` first, or add `python3.14`.
+- Update `test_falls_back_to_uv` (`tests/skill/test_query.py:489`), which asserts the `3.12` string.
+
+### 2. should-fix: the Grep hint can match lines that are not edges
+`skills/query/SKILL.md` (§1, last paragraph) and `references/format.md:10` say "a line holding `"source":"<path>"` … is one whole edge". This fails in three ways:
+- A node line holds the same text when the note has a property named `source` or `target` whose value is that string. `props` are copied into the export, and `source` is a common property name.
+- Grep takes a regex: `.` in `.md`, and `(`, `[` or `+` in note names, are metacharacters.
+- The pattern only works with the full key, including `.md` and the closing quote. Without them, `People/Ada` also matches `People/Adam.md`. Elsewhere the skill tells agents that `.md` is optional.
+
+**Fix:** anchor the pattern on the edge record's fixed key order: `^\{"key":"[^"]*","source":"People/Ada\.md"` and `","target":"People/Ada\.md","attributes"`. Say to use the full path with `.md` and to escape regex characters, or to use a fixed-string search.
+
+### 3. nit: `count` reaches text output without cleaning
+`query.py:362-363` (`link_of`). `times` comes from the file and goes into the text as it is. In my test, a file whose `"count"` was `"2\n[forged meta]"` printed an extra line that looked like the meta line. Labels, keys, types and rels are all escaped correctly, including U+2028, U+0085 and ESC.
+The plugin always writes whole numbers, so this needs a hand-edited file that still passes the generator check.
+**Fix:** in `Graph.__init__`, call the file damaged if `count` is present but not a positive int, or use `clean(str(times))`.
+
+### 4. nit: a note that only links to itself is both a hub and an orphan
+- `hubs` (`degree`) counts a self-loop as `out 1, in 1`.
+- `orphans` (`all(to == key …)`) ignores self-loops.
+
+So in my test `self.md` was listed by both commands.
+**Fix:** leave self-loops out of `degree` for `hubs`, or say in the help text that they count.
+
+### 5. nit: `builtAt` from `link-graph:info` means something else than `builtAt` elsewhere
+`src/info.ts:28` and `graph-cache.ts:67`. Here it is when the graph in memory was last rebuilt. The rebuild happens on every change, including changes that leave the content the same.
+In the file header and in the script's `meta`, `builtAt` is "graph last changed". The skill now compares the two.
+**Fix:** rename it to `graphBuiltAt`, or say what it means where `info` is described (SKILL.md §2 and the README).
+
+### 6. nit: some errors are JSON even in text mode
+The launcher's "no Python" message (`lg:16`) and query.py's message on Python below 3.11 (`query.py:12-16`) always print JSON. SKILL.md says "Errors start `error:` and exit 1".
+An agent will still understand them, and the exit code is 1.
+**Fix:** say "or a JSON `error`" in SKILL.md, or print `error: …` unless `--json` is among the arguments.
+
+### 7. nit: "one record per line" holds only for `\n`
+`JSON.stringify` leaves U+2028, U+2029 and U+0085 raw in labels and props. `\n` never appears inside a record, so `grep`, ripgrep and `split('\n')` are fine. But Python's `str.splitlines()` and some editors break a record at those characters.
+**Fix:** one clause in `format.md` "Layout": "lines are separated by `\n`; other Unicode line separators can occur inside a record".
+
+### 8. nit: config-folder detection looks at every folder above
+`query.py:500-505`. `vault_above` calls `config_dir` for each folder from the working folder up to `/`, whenever that folder has no `.obsidian`. Each call lists the dot-entries of that folder and checks `<dot>/plugins/link-graph/data.json`, for example under `~`.
+It only reads names and file status and opens nothing, but it goes beyond the promise of reading only the export, `data.json` and `community-plugins.json`.
+**Fix:** search for a non-`.obsidian` config folder only in a folder given by `--vault`, or the export file's own folder, and leave the upward walk to `.obsidian`. Or stop the walk at the home folder.
+
+### 9. nit: test gaps
+- The text cleaning is tested only with `\n` (`test_query.py:254, 420`). Add U+2028, U+0085 and ESC to a label, and a crafted `count` once item 3 is fixed.
+- There is no Python test that a 0.0.1 single-line export still loads, and no TS test that `JSON_KIND.isOwn` accepts that layout. Both work: the regex's `[^[]` also matches newlines, and Python uses `json.loads`. A one-line fixture would keep it that way.
+- The launcher is not tested from a path containing a space. I checked that by hand.
+- The parity test still covers schema, neighbours and path through `--json`, with `meta` removed safely: a label cannot hold an unescaped `,"meta":{"file":`. The new commands have no counterpart in the plugin, so only `test_query.py` covers them. That is fine, as long as everyone knows it.
+
+## Verified clean (no action)
+
+- **Layout writer** (`serialise.ts:58-69`):
+  - `JSON.stringify` escapes every control character, so no record can contain a raw `\n`.
+  - The empty graph gives valid JSON.
+  - Pretty mode is unchanged.
+  - The output is deterministic.
+  - `withoutBuiltAt` still finds the header's `builtAt` first.
+  - The `OWN_JSON` regex matches both the new layout and 0.0.1's single line, because `[^[]` spans newlines.
+  - The only effect on the no-op check: the first build after upgrading rewrites a 0.0.1 file once, which is expected.
+- **`enabledFiles`** is now the single place that decides formats for both `outputFiles` and `info`. It keeps the "JSON when nothing else is on" rule.
+- **Launcher:**
+  - POSIX `sh`; `CDPATH= cd --`; quoted `"$here"` and `"$@"`.
+  - `exec` passes the exit code through.
+  - It never downloads, thanks to `--no-python-downloads`, and installs nothing.
+  - The file is mode 755. Check that it stays so when committed.
+- **query.py commands:**
+  - Depth grouping assigns each note to its nearest distance, with the links from the first parent in sort order. It does not expand through missing notes or attachments, though it lists them. Over 3 is refused.
+  - The arithmetic for `--limit` and the "… and N more" line is right, including across depth levels.
+  - Totals stay complete.
+  - `common` excludes both ends. Operator precedence in `keys() & keys() - set(ends)` gives the same result.
+  - `unresolved --rel` drops missing notes with no linker of that rel.
+  - Errors say `error: …` (or `{"ok":false}` with `--json`) and exit 1. There are no tracebacks.
+  - It still uses the standard library only, writes nothing and makes no network calls.
+- **JSON output off:**
+  - The script says so only when the export is missing and no `--file` was given.
+  - `meta.warnings` says so when an old file is still there.
+- **`link-graph:info`:**
+  - It reports the vault name, config folder, output path, formats, `writesHere`, version, build time and counts: nothing beyond what the skill needs.
+  - With writing off, it still reports the path and `writesHere: false`.
+  - It is only registered when the plugin's state is passed, and older apps skip it through `registerCommands`.
+  - Unknown flags are rejected.
+- **SKILL.md:**
+  - Still short.
+  - It works from the file first.
+  - It allows the live CLI only for a missing or unmaintained file and only when Obsidian is already running (`pgrep`), and it does not launch the app.
+  - The rules on quoting, pointers, read-only access and excluded notes are kept, and nothing is installed.
+
+# 0.0.2 part B review
+
+Reviewed 2026-12-18: the uncommitted working tree compared with `2bda86e` (0.0.1). This covers the linked-data output (`src/iri.ts`, `mappings.ts`, `linked-data.ts`, `ntriples.ts`, `jsonld.ts`, settings, README and skill notes) and re-checks part A. I did not use the test vault and edited no source files. I ran my own probes from `/tmp/ldprobe`: bundled with esbuild from `src/`, and checked with rdflib 7.6.0 and PyLD 3.3.0 from `/tmp/fmt-venv`.
+
+## Checks run
+
+| Check | Result |
+|---|---|
+| `npm run build` | passes |
+| `npx vitest run` | 25 files, 320 tests pass |
+| `npm run lint` | 0 errors, 1 warning, the same one as in 0.0.1 |
+| `npm run test:skill` | OK |
+| `claude plugin validate .` | passes |
+| `npm run validate:formats` | link-graph (13 triples), torture (17), mapped (16) and pretty (16): `.nt` and `.jsonld` are isomorphic in rdflib and PyLD |
+| My probes | Adversarial segments, base IRIs and mapping lines, then `.nt` against `.jsonld` through rdflib and PyLD. Results below |
+
+## Findings
+
+### 1. should-fix: some base IRIs that `validBaseIri` accepts give files that disagree
+`src/iri.ts:57`. The host part `[^/@:]+` lets `?` and `#` through, so `https://x#y/` and `https://a?b/` count as valid. API-NOTES P7 rule 3 says "no `?` or `#`".
+- With `https://x#y/`:
+  - the `.nt` writes `<https://x#y/a.md>`, and `<https://x#y/unresolved#m>`, which has two `#` and so is not an IRI;
+  - the JSON-LD resolves `@id`s against a base that has a fragment, which gives `<https://x/a.md>`.
+  - I checked this: the files are **not isomorphic** in PyLD or rdflib.
+- With `https://a?b/`: PyLD agrees, but rdflib does not.
+
+The settings box and `coerceSettings` both rely on this check, so a user can save such a base.
+**Fix:** change the authority to `[^/?#@:]+`, or reject any `?` or `#` in the whole base. Add both to the "accepts only a usable base" test.
+
+### 2. should-fix: a mapping whose scheme matches a declared prefix makes the two files disagree
+`src/mappings.ts:24-30`. Take `prefix ex = https://ex.org/` with `rel:n = ex://evil`:
+- `absolute()` accepts `ex://evil` as a full IRI, so the `.nt` has `<ex://evil>`.
+- The JSON-LD key is `ex://evil`, and PyLD 3.3 expands it with the `ex` prefix to `<https://ex.org///evil>`. rdflib keeps it as it is.
+
+I checked this: the files are **not isomorphic** under PyLD. The reserved scheme list only protects `http`, `https`, `urn`, `tag`, `obsidian`, `file` and `mailto`.
+**Fix:** in `expand`, if the part before the first `:` is a declared prefix, treat the term as prefixed. Reject a local part that starts with `//`. Alternatively, refuse any absolute term whose scheme is a declared prefix.
+
+### 3. should-fix: nothing in CI or vitest checks that the two files are isomorphic
+- The only real-parser check is `scripts/validate-ld.py`, run by `npm run validate:formats`. That needs a local `/tmp/fmt-venv`, prints "Skipped" without it, and is not in `.github/workflows/lint.yml`.
+- `tests/linked-data.test.ts` checks the bytes and the structure, but never parses `.nt` against `.jsonld`.
+- API-NOTES P7-7 also names an rfc3987 check on every IRI and jsonld.js `safe: true`, the strictest processor it found. Neither is run (rfc3987 isn't installed in the venv).
+
+Items 1 and 2 both got past the current checks for this reason.
+**Fix:** add a CI step that installs `rdflib pyld rfc3987` and runs `validate-ld.py` on generated files, or add jsonld.js as a dev dependency and compare `toRDF(safe: true)` with a small N-Triples reader in vitest. Add these adversarial cases to the generated set:
+- bases with `#`, `?` and userinfo;
+- a scheme-like prefixed term;
+- paths with ` a `, `%20`, `..` and lone surrogates.
+
+### 4. nit: a base IRI may carry a user name and password
+`validBaseIri` accepts `https://user:pw@host/`. The credentials then appear in every triple of files that users will share.
+**Fix:** reject userinfo (`@` before the first `/` after `//`).
+
+### 5. nit: some mapping error messages mislead
+- `rel:e = https://ex.org/x"y` and a value ending in U+0085 report `unknown prefix "https"`. Being an absolute IRI fails on characters, so the value falls through to the prefixed path.
+- `rel: foo = …`, with a space after `:`, maps the name `" foo"`. That never matches a rel, and no error is shown.
+- A mapping for a rel or type that doesn't exist in the vault is silently unused. That one is fine.
+
+**Fix:**
+- When the value looks like `scheme://`, report "the IRI has a character an IRI cannot hold".
+- Trim the name after `rel:` or `type:`.
+
+### 6. nit: mappings can point at reserved or our own predicates
+- `rel:x = rdf:type` is accepted. Links then make notes `rdf:type` of other notes, mixed with the real note types. The two files stay isomorphic; this is only about meaning.
+- `rel:x = https://vault.invalid/prop#born` is accepted too. Links then share a predicate with the copied property `born`.
+
+**Fix:** reject `rdf:type`, and IRIs under `<base>prop#` and `<base>type#`, with the same message as for label and comment. Or decide they are allowed and say so in the README.
+
+### 7. nit: README does not say that names differing only in normalisation merge
+API-NOTES P7-1 rule 1 says "Document it". In my probe, `Cafe\u0301.md` and `Café.md` both became `<…/Café.md>`. The two label triples then attach to one subject, and the JSON-LD has two node objects with the same `@id`. This can only happen on Linux.
+**Fix:** add one sentence under README "IRIs".
+
+## Verified clean (no action)
+
+- **`segment()`**:
+  - follows P7-1: NFC; lone surrogates become U+FFFD;
+  - keeps raw only unreserved ASCII and letters, marks and digits in `ucschar` that aren't bidi controls; everything else is upper-case `%XX`;
+  - `.` and `..` become `%2E`;
+  - `%` becomes `%25`, so `a .md` and `a%20.md` stay distinct (`a%20.md` and `a%2520.md`);
+  - leading and trailing spaces are encoded, and long names are no problem.
+- **No IRI collisions** apart from item 7:
+  - a raw `#` never appears in a note IRI, so notes can't collide with `rel#`, `type#`, `prop#` or `unresolved#` IRIs;
+  - `:` is encoded, so a relative `@id` is never read as a compact IRI;
+  - a vault path is never empty, so no note can be `<base>` (the marker);
+  - notes named `rel` or `label` get `<base>rel` and `<base>label`, which differ from the vocabulary IRIs.
+- **N-Triples:**
+  - the header line;
+  - literals: `" \ LF CR TAB BS FF` are escaped, other C0 and DEL as `\uXXXX`, and U+0085/2028/2029 too (the stated deviation);
+  - the `ref()` guard throws on any character an IRI may not hold;
+  - lines are deduplicated and sorted;
+  - nothing is version- or time-dependent.
+- **JSON-LD:**
+  - context order and contents as specified, with no `@vocab`;
+  - the marker node comes first;
+  - nodes are sorted by `@id`, all values are arrays, and numbers and booleans are written as `@value` with `@type`;
+  - the compact form has one node per line;
+  - line separators are escaped after `JSON.stringify`, which is safe because they can only occur inside strings.
+- **Literals:**
+  - safe integers are `xsd:integer`; other finite numbers are `xsd:double` (`2**60` gives `"1152921504606847000"`); `-0` gives `"0"`;
+  - dates stay plain strings;
+  - lists give one triple per item;
+  - nested lists and objects, `null` and non-finite numbers are skipped;
+  - count and subpaths are dropped.
+- **Mapping injection:**
+  - a single line cannot carry a newline;
+  - a newline inside a `data.json` array element fails the regex;
+  - `>`, `"`, spaces, NBSP and a bad `%zz` are rejected by `iriCharacters`, and `<…>` brackets are stripped before the check;
+  - rdfs:label and rdfs:comment are refused for rels, which protects the marker key;
+  - the prefix names `rel`, `prop`, `type`, `label` and `xsd` are reserved, as are http, https, urn, tag, obsidian, file and mailto.
+- **Privacy:** both writers use the same built graph as JSON. Excluded notes and their unresolved links are not in it, and copied props pass through `scrub()` (`build.ts:60`). This is tested in "says nothing of excluded notes".
+- **Ownership:**
+  - `.nt` must start with `# generator: link-graph\n`;
+  - `.jsonld` must have the marker node first in `@graph`, compact or pretty. A foreign file can't match this from inside a string, because the quotes would be escaped;
+  - both formats compare whole strings (`plain`).
+- **Settings UI:**
+  - "Linked data" heading;
+  - sentence-case names;
+  - Obsidian components only, with no inline styles or `innerHTML`;
+  - an invalid base is discarded and shown as "Not saved."; mapping errors appear in the description;
+  - the at-least-one-format rule covers the new toggles.
+
+## Part A fixes
+
+| Part A item | Status |
+|---|---|
+| 1 uv asks for 3.12 | **Resolved.** `--python '>=3.11'`, `python3.14` added. uv is tested with `python -c ''` before it runs, so a uv without a suitable Python gives our own error. I re-ran it in a folder with a space and a reduced PATH: it works, and exit codes pass through |
+| 2 Grep hint | **Resolved.** The patterns are anchored on `^\{"key":"[^"]*","source":…` (backlinks skip an escaped source), with full key and regex-escaping advice |
+| 3 `count` unchecked | **Resolved.** The loader rejects a non-positive-int count (`query.py:96-98`) |
+| 4 self-loop hub and orphan | **Resolved.** `degree` ignores self-loops |
+| 5 `builtAt` in `info` | **Resolved.** Renamed `graphBuiltAt`, explained in the README and SKILL.md |
+| 6 JSON errors in text mode | **Resolved** in both `lg` and the Python version guard (`error: …` unless `--json` comes before `--`) |
+| 7 U+2028 in records | **Resolved** more strictly than suggested: the compact JSON escapes U+0085/2028/2029, and format.md says so |
+| 8 config-folder walk | **Resolved.** A non-`.obsidian` config folder is only looked for in the starting folder |
+| 9 test gaps | **Resolved.** The cleaning test covers `\r \v ESC DEL U+0085/2028/2029/202E`; `export-0.0.1.json` is loaded in Python and TS; the launcher is tested from a folder with a space |
+
+No regressions found. One small inconsistency: the JSON escape writes lower-case hex (`\u2028`, `serialise.ts:75`), while the linked-data writers use upper case. Both are valid.

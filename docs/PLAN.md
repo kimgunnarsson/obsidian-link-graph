@@ -297,3 +297,35 @@ Rules:
 - README: what the file contains; read-only towards notes; no network calls; what exclusion means.
 - The plugin and the skill (phase 5) are versioned and released from the same tag.
   The skill checks `formatVersion` before it trusts the file.
+
+## 10. Phase 6: skill and layout improvements (0.0.2)
+
+- The compact JSON export has one record per line, so it can be searched as text. Same
+  content, `formatVersion` 1; "Pretty print" stays as the indented form.
+- `link-graph:info`: where the export is, which formats are on, whether this device writes,
+  and the counts and build time of the graph in memory.
+- The skill reads the file first, and asks a running Obsidian only when the file is missing
+  or not kept up to date. A launcher (`scripts/lg`) picks the Python.
+- The script answers in compact text with a line limit (`--json` for the complete objects),
+  and gains `find`, `neighbours --depth`, `hubs`, `orphans`, `unresolved` and `common`.
+- The config folder is detected when it is not `.obsidian`.
+
+## 11. Phase 7: linked-data output (0.0.2)
+
+Built to the rules in API-NOTES, "Phase 7: linked-data output".
+
+- Two opt-in formats: `<base name>.nt` and `<base name>.jsonld`, with the same scope,
+  exclusion, write-on-change and ownership rules as the other formats. No dependencies.
+- `src/iri.ts` (IRIs), `src/mappings.ts` (the mapping lines), `src/linked-data.ts` (what
+  both writers say), `src/ntriples.ts` and `src/jsonld.ts`.
+- Settings: **Base IRI** (absolute http or https, ending in `/`) and **Mappings** (`prefix`,
+  `rel:` and `type:` lines; bad lines are shown and ignored).
+- Beyond the notes: U+0085, U+2028 and U+2029 are written as escapes so that a record is
+  one line for any tool, and nothing can be mapped to `rdf:type`, `rdfs:label`, `rdfs:comment` or the export's own
+  vocabulary namespaces.
+- `tests/isomorphism.test.ts` compares the two files with jsonld.js in safe mode and checks
+  every IRI against RFC 3987 (dev dependencies only); CI runs it.
+- `npm run validate:formats` loads both files with rdflib and PyLD when the venv has them.
+- Doubles are written as `1.5E0` (16 significant digits), not `String(n)` as API-NOTES says:
+  jsonld.js rewrites every `xsd:double` to that form, so the files otherwise differed.
+- Turtle, SPARQL and RDF input to the query script are not planned.

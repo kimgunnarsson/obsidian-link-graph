@@ -54,6 +54,25 @@ export function summarise(graph: MultiDirectedGraph) {
 	};
 }
 
+/** Compact JSON with the header, and then each node and edge, on a line of its own. */
+function byLine(output: { options: object; attributes: object; nodes: object[]; edges: object[] }) {
+	const list = (name: string, items: object[]) =>
+		[`"${name}":[`, ...(items.length ? [items.map((i) => JSON.stringify(i)).join(',\n')] : []), ']']
+			.join('\n');
+	const text = [
+		`{"options":${JSON.stringify(output.options)},`,
+		`"attributes":${JSON.stringify(output.attributes)},`,
+		`${list('nodes', output.nodes)},`,
+		`${list('edges', output.edges)}}`,
+	].join('\n');
+	// JSON leaves these as they are, but some tools end a line at them. They can only be
+	// inside strings, so escaping them changes nothing that is read.
+	return text.replace(
+		/[\u0085\u2028\u2029]/g,
+		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+	);
+}
+
 export function serialise(graph: MultiDirectedGraph, header: Header, pretty = false): string {
 	const data = graph.export();
 	const byKey = (a: { key?: string }, b: { key?: string }) => compare(a.key!, b.key!);
@@ -81,7 +100,7 @@ export function serialise(graph: MultiDirectedGraph, header: Header, pretty = fa
 			attributes: sortKeys(e.attributes),
 		})),
 	};
-	return JSON.stringify(output, null, pretty ? '\t' : undefined) + '\n';
+	return (pretty ? JSON.stringify(output, null, '\t') : byLine(output)) + '\n';
 }
 
 /** A serialised export without its build time, for comparing content. */

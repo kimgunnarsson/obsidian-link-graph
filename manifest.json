@@ -1,7 +1,7 @@
 {
 	"id": "link-graph",
 	"name": "Link Graph",
-	"version": "0.0.1",
+	"version": "0.0.2",
 	"minAppVersion": "1.8.7",
 	"description": "Typed link graph of your vault: a graph view for Bases, an export file that stays up to date, and command-line queries.",
 	"author": "Kim Gunnarsson",

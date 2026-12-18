@@ -1013,3 +1013,256 @@ Sources:
   - That check only runs if the old interpreter can parse the whole file, so **the script must not use syntax newer than 3.9**.
   - Invoke it as `python3`; Windows users may only have `py`/`python`, so mention that in SKILL.md. `uv run` downloads a missing Python unless given `--no-python-downloads`.
 - **Output and exit codes:** JSON to stdout, errors to stderr with a non-zero exit code. Make the script executable (`#!/usr/bin/env python3`), but always call it through `python3` in SKILL.md.
+
+---
+
+# Phase 7: linked-data output (checked 2026-12-18)
+
+Tested with a throwaway venv and npm folder in `/tmp/ld-check`: **rdflib 7.6.0**, **PyLD 3.3.0**, **rfc3987 1.3.8** (Python 3.11.5) and **jsonld.js 9.0.0** (Node 24.21.0). A scratch JS prototype of the writers (`/tmp/ld-check/gen.js`, not plugin code) produced N-Triples and JSON-LD from two graphs:
+- a **torture graph** with paths containing spaces, NFD `é`, `#`, `?`, `%`, `[]()`, `\`, `:`, `"<>{}|^`` ` ``&+=;@,$!*'`, CJK, emoji, U+202E, NBSP and U+FDD0; rels `has part`, `Ägare`, `x:y`, `a/b`, `foo#bar`, `@id` and `1st`; awkward props; a self-loop; and two rels mapped onto one IRI;
+- the **small samples** below.
+
+For each output I checked that:
+- every IRI passes RFC 3987 (`rfc3987.match(…, rule="IRI")`);
+- rdflib reads the `.nt` file as N-Triples and as Turtle;
+- the `.jsonld` file, converted to N-Quads by **PyLD**, by **rdflib's JSON-LD parser** and by **jsonld.js with `safe: true`**, gives the same number of triples, none in a named graph, and is **isomorphic** to the `.nt` file (`rdflib.compare.isomorphic`);
+- a second run is byte-identical.
+
+All of this is CONFIRMED for the rules below unless a rule is marked otherwise.
+
+## Implications for the coder (Phase 7)
+
+1. **Write N-Triples (`.nt`) and JSON-LD (`.jsonld`) by hand**, as pure `(graph, options) => string` functions beside `graphml.ts`, with byte-for-byte tests. Use no dependency; `jsonld` is a dev-only checker at most. **Leave Turtle out.** Every Turtle reader accepts N-Triples, because N-Triples is a subset of Turtle (CONFIRMED with rdflib).
+2. **IRIs:**
+   - note: `base + path.split('/').map(segment).join('/')`;
+   - unresolved note: `base + 'unresolved#' + name.split('/').map(segment).join('/')`;
+   - rel: `base + 'rel#' + segment(rel)`;
+   - type: `base + 'type#' + segment(type)`;
+   - copied prop: `base + 'prop#' + segment(name)`.
+
+   Note IRIs never contain a raw `#`, so they cannot collide with the vocabulary IRIs or the unresolved IRIs.
+3. **Default base `https://vault.invalid/`.** A user base must be an absolute IRI that ends in `/`, with no `?` or `#`, and must pass the same character check as everything else.
+4. **Copied props are literals in their own `prop#` namespace**, never under a rel's term (see the coercion trap in §P7-3). Map strings to plain literals, safe integers to `xsd:integer`, other finite numbers to `xsd:double` (lexical form `String(n)`) and booleans to `xsd:boolean`. **Keep dates as plain strings.** A list gives one triple per item. Skip nested objects, nested lists, `null` and non-finite numbers.
+5. **Drop `count`, `subpaths` and the `attachment` and `unresolved` flags.** Write each triple once.
+6. **Ownership:**
+   - `.nt`: line 1 is `# generator: link-graph`.
+   - `.jsonld` (and `.nt` too, for isomorphism): a dataset node, `<base> rdfs:comment "generator: link-graph"`, which comes first in `@graph`.
+   - Neither file has a timestamp, so compare whole strings (`plain(...)` in `formats.ts`).
+7. **Files:** `<base>.nt` (`application/n-triples`) and `<base>.jsonld` (`application/ld+json`). Both are UTF-8 with no BOM, LF line endings and a trailing newline.
+
+## P7-1. IRI rules
+
+**`segment(s)`**, used for every path segment and every rel, type and prop name (CONFIRMED with all three processors):
+1. `s.normalize('NFC')`. rdflib does not normalise: an NFC IRI and an NFD IRI for "Café" were **not equal**. APFS paths may come back NFD, so normalise. Two files whose names differ only in normalisation would merge; that is possible on Linux and impossible on APFS (INFERRED). Document it.
+2. Replace lone surrogates with U+FFFD, as `export-common.ts` already does.
+3. **Keep a character raw only if** it is ASCII `A–Z a–z 0–9 - . _ ~` (RFC 3986 unreserved), or it is all of the following:
+   - in an RFC 3987 `ucschar` range;
+   - `\p{L}`, `\p{M}` or `\p{N}`;
+   - not a bidi control: U+200E, U+200F, U+202A–U+202E, U+2066–U+2069 (RFC 3987 §4.1).
+4. **Percent-encode everything else** as UTF-8 bytes in upper-case hex: `%` → `%25`, space → `%20`, `#` → `%23`, `?` → `%3F`, `\` → `%5C`, `:` → `%3A`, `/` (inside a name) → `%2F`, and all of `[]()"<>{}|^``&+=;@,$!*'`. Emoji, NBSP and other non-ASCII symbols, spaces and punctuation are encoded too.
+   - **Why stricter than RFC 3987:** NBSP is a legal `ucschar`, but **rdflib's N-Triples parser rejected the line** (its IRI regex excludes `\s`), and **jsonld.js safe mode rejected it**. Keeping only letters, marks and digits avoids both. CONFIRMED.
+5. A segment equal to `.` or `..` becomes `%2E`/`%2E%2E`, so that relative-IRI resolution cannot remove it. Obsidian can't produce such names, so this is a guard only (INFERRED).
+6. **Keep `/` between folders.** The IRIs stay readable, and relative `@id`s resolve against `@base`. Because `:` is always encoded, a relative path can never be read as a scheme: `Notes/a%3Ab.md` round-tripped.
+
+Outputs from the torture graph:
+- `Notes/Café #1 ?.md` (NFD) → `Notes/Café%20%231%20%3F.md`
+- `Projects/日本語 ノート.md` → `Projects/日本語%20ノート.md`
+- `Notes/emoji 🚀.md` → `Notes/emoji%20%F0%9F%9A%80.md`
+- `Notes/100% [draft] (v2).md` → `Notes/100%25%20%5Bdraft%5D%20%28v2%29.md`
+- `Notes/back\slash.md` → `Notes/back%5Cslash.md`
+
+**Rel, type and prop names** use the same `segment()`, so `/` inside a name is encoded as well:
+- `has part` → `rel#has%20part`
+- `x:y` → `rel#x%3Ay`
+- `a/b` → `rel#a%2Fb`
+- `foo#bar` → `rel#foo%23bar`
+- `@id` → `rel#%40id`
+- `Ägare` → `rel#Ägare`
+- `1st` → `rel#1st`
+
+Every one of these round-tripped as an IRI and as a JSON-LD compact IRI (`rel:has%20part`). The JSON-LD key needs no other escaping, because none of these names contains a raw `:`, `/` or leading `@`.
+
+**Base IRI options** (CONFIRMED with jsonld.js and PyLD unless marked):
+
+| Base | Result |
+|---|---|
+| **`https://vault.invalid/`** (recommended default) | `.invalid` is reserved and never resolves (RFC 6761, INFERRED). The IRI is hierarchical, so relative `@id`s work, and all tools are happy. **Con:** it is not unique, so two vaults' exports merge into one namespace. Document "set your own base before merging vaults". |
+| `urn:link-graph:vault:` | **Broken as `@base`.** It is not hierarchical: `People/Ada.md` resolved to **`urn:People/Ada.md`** in both processors. Every `@id` would have to be absolute, and URN namespaces need registration (RFC 8141, INFERRED). |
+| `tag:link-graph,2026:vault/` | Works: it resolved to `tag:link-graph,2026:vault/People/…`. A tag URI needs an authority (a domain or an email), which we must not take from the user. It is a fine **user** choice. |
+| `obsidian://open?vault=V&file=…` | **Valid IRI and fine as an absolute subject** (rfc3987, rdflib and jsonld.js). **Broken as `@base`:** jsonld.js gave `obsidian://open/People%2FAda`, PyLD gave `obsidian://open?vault=V&file=/People%2FAda`, and compaction gave `?vault=…&file=…`. `file` needs `/` encoded as `%2F`, it changes when the vault is renamed, and the rel and type IRIs still need an http-style base. **Not an identifier.** It could go in an optional `rdfs:seeAlso <obsidian://…>` link per note later (INFERRED, untested). |
+
+## P7-2. N-Triples (recommended; Turtle left out)
+
+- **Layout:**
+  - line 1 is `# generator: link-graph` (comments are legal; rdflib parsed the file with it, CONFIRMED);
+  - then one triple per line, `<s> <p> <o> .`, with a single space between terms;
+  - lines are **deduplicated and sorted with the same `compare`** used everywhere (UTF-16 order);
+  - every IRI is absolute.
+- **IRIs:** after `segment()`, no character can need escaping. Assert that `/[\u0000-\u0020<>"{}|^`\\]/` doesn't match. Never write `\u` escapes inside `<…>`.
+- **Literals** (`"…"`):
+  - escape `"` → `\"`, `\` → `\\`, LF → `\n` and CR → `\r`, which the grammar requires;
+  - also escape TAB → `\t`, BS → `\b` and FF → `\f`;
+  - write any other U+0000–U+001F and U+007F as `\uXXXX` in upper-case hex;
+  - replace lone surrogates with U+FFFD;
+  - leave everything else as raw UTF-8.
+  - A value with `"`, `\`, LF, TAB and U+0001 round-tripped exactly in rdflib (CONFIRMED). That this matches the RDF 1.2 canonical form is INFERRED; parsers accept either.
+- **Datatype:** `"1815"^^<http://www.w3.org/2001/XMLSchema#integer>`. A plain string has no suffix, which means `xsd:string`. Don't write `@lang`.
+- **If Turtle is ever added:**
+  - use the same IRI and literal rules;
+  - write a prefixed name only when the local name matches `^[A-Za-z0-9_](?:[A-Za-z0-9_.%-]*[A-Za-z0-9_%-])?$`, and otherwise write `<full IRI>`;
+  - rdflib is a poor judge here (CONFIRMED). It accepted the invalid `rel:.a` and `rel:-a`, rejected the valid `rel:a\.`, and rejected `rel:a~b`, which needs `\~`.
+
+Validated small sample (`small.nt`: default base, no mapping, copied props on). It parses with rdflib and is isomorphic to its own JSON-LD (not shown). The JSON-LD in §P7-3 is the *mapped* variant with props off, so it is a different graph:
+```
+# generator: link-graph
+<https://vault.invalid/> <http://www.w3.org/2000/01/rdf-schema#comment> "generator: link-graph" .
+<https://vault.invalid/People/Ada%20Lovelace.md> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://vault.invalid/type#person> .
+<https://vault.invalid/People/Ada%20Lovelace.md> <http://www.w3.org/2000/01/rdf-schema#label> "Ada Lovelace" .
+<https://vault.invalid/People/Ada%20Lovelace.md> <https://vault.invalid/prop#active> "false"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+<https://vault.invalid/People/Ada%20Lovelace.md> <https://vault.invalid/prop#born> "1815"^^<http://www.w3.org/2001/XMLSchema#integer> .
+<https://vault.invalid/People/Ada%20Lovelace.md> <https://vault.invalid/prop#since> "2026-12-18" .
+<https://vault.invalid/People/Ada%20Lovelace.md> <https://vault.invalid/prop#tags> "maths" .
+<https://vault.invalid/People/Ada%20Lovelace.md> <https://vault.invalid/prop#tags> "poet" .
+<https://vault.invalid/People/Ada%20Lovelace.md> <https://vault.invalid/rel#body> <https://vault.invalid/unresolved#analytical%20engine> .
+<https://vault.invalid/People/Ada%20Lovelace.md> <https://vault.invalid/rel#has%20part> <https://vault.invalid/People/Ada%20Lovelace.md> .
+<https://vault.invalid/Projects/Café%20%231.md> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://vault.invalid/type#project> .
+<https://vault.invalid/Projects/Café%20%231.md> <http://www.w3.org/2000/01/rdf-schema#label> "Café #1" .
+<https://vault.invalid/Projects/Café%20%231.md> <https://vault.invalid/rel#owner> <https://vault.invalid/People/Ada%20Lovelace.md> .
+<https://vault.invalid/Projects/Café%20%231.md> <https://vault.invalid/rel#related> <https://vault.invalid/People/Ada%20Lovelace.md> .
+<https://vault.invalid/unresolved#analytical%20engine> <http://www.w3.org/2000/01/rdf-schema#label> "Analytical Engine" .
+```
+The source graph for it: Ada has `props {born: 1815, active: false, tags: [maths, poet], since: "2026-12-18", meta: {x: 1}}`, where `meta` was skipped. Café links to Ada as `owner` and `related`. Ada links to the missing "analytical engine" (`body`) and to herself (`has part`).
+
+## P7-3. JSON-LD
+
+**Shape:**
+- **`@context`**, in this order:
+  1. `@base`;
+  2. `"label": rdfs:label`;
+  3. the prefixes `rel`, `prop` and `type`, each `{"@id": base+"rel#", "@prefix": true}`, etc.;
+  4. `xsd`;
+  5. the user's prefixes, sorted;
+  6. **one term definition per link predicate used, keyed by its compact form, `{"@type": "@id"}`**, sorted.
+- **No `@vocab`.**
+- **`@graph`:** the marker node `{"@id": "", "http://www.w3.org/2000/01/rdf-schema#comment": "generator: link-graph"}` comes first, then one node object per node, sorted by `@id`. Unresolved notes get node objects too, for their label.
+- **Each node object:**
+  - `@id` is base-relative;
+  - `@type` is present when a type is set;
+  - `label` is a string;
+  - each prop and each rel is an **array** (always an array, for a stable shape), deduplicated and sorted;
+  - keys are sorted with `compare`;
+  - output is `JSON.stringify(…, null, '\t')` when "pretty" is on, compact otherwise.
+- **Several links with one rel** become one array. Parallel edges with the **same** rel can't occur: `build.ts` merges edges per `source|target|rel`. When two rels are mapped to the same IRI, the targets merge: the torture graph's `body` and `related` → `skos:related` gave 45 → 44 triples, and both formats agreed. CONFIRMED.
+
+**Traps found** (each CONFIRMED in jsonld.js, and in PyLD where marked):
+- **`@vocab` with raw names silently drops data.** `{"@vocab": base+"rel#"}` plus the key `"has part"` produced **zero triples**. Use explicit, encoded compact IRIs (`rel:has%20part`) instead.
+- **A term must not redefine a compact IRI.** Keying the mapped rel as `"rel:related": {"@id": "skos:related"}` fails with **"invalid IRI mapping"** in both PyLD and jsonld.js. So the key is always the predicate's own compact form: `skos:related`, `schema:owner`, or an absolute IRI such as `"https://schema.org/owner"` (which also worked).
+- **Coercion trap:** under a term with `"@type": "@id"`, a string prop value `"Kim (a literal prop)"` became a relative IRI, was invalid, and was **silently dropped**. That is why props live under `prop:` terms with no coercion.
+- **Native non-integer numbers:** JSON `1.5` becomes `"1.5E0"^^xsd:double` (PyLD), so it is not term-equal to `"1.5"^^xsd:double`. Write numbers and booleans as `{"@value": "<same lexical form as the .nt>", "@type": "<xsd IRI>"}`. Strings may be plain JSON strings.
+
+**Mapping to external vocabularies** (a suggested settings shape):
+- `prefixes: {schema: "https://schema.org/", skos: "http://www.w3.org/2004/02/skos/core#"}`
+- `rel: {related: "skos:related", owner: "schema:owner"}`
+- `type: {person: "schema:Person"}`
+
+Rules for values and prefixes:
+- A value is either an absolute IRI or `prefix:local` with a declared prefix. Expand it for `.nt`, and keep it as written for the JSON-LD key or `@type`.
+- Prefix names must match `^[A-Za-z][A-Za-z0-9_-]*$`.
+- Reject the prefix names `rel`, `prop`, `type`, `label` and `xsd`, and common URI schemes (`http`, `https`, `urn`, `tag`, `obsidian`, `file`, `mailto`), because a term named like a scheme would hijack absolute IRIs (INFERRED from JSON-LD 1.1 IRI expansion).
+- Unmapped rels and types keep the default `rel#`/`type#` IRIs.
+
+Validated small sample, mapped and with props off. This reflowed copy was itself re-checked: it gives 10 triples and is isomorphic to its `.nt` in PyLD, rdflib and jsonld.js safe mode. That `.nt` differs from §P7-2's sample: `schema:Person`, `skos:related` and `schema:owner` replace `type#person`, `rel#related` and `rel#owner`, and the props are gone:
+```json
+{
+	"@context": {
+		"@base": "https://vault.invalid/",
+		"label": "http://www.w3.org/2000/01/rdf-schema#label",
+		"rel": {"@id": "https://vault.invalid/rel#", "@prefix": true},
+		"prop": {"@id": "https://vault.invalid/prop#", "@prefix": true},
+		"type": {"@id": "https://vault.invalid/type#", "@prefix": true},
+		"xsd": "http://www.w3.org/2001/XMLSchema#",
+		"schema": "https://schema.org/",
+		"skos": "http://www.w3.org/2004/02/skos/core#",
+		"rel:body": {"@type": "@id"},
+		"rel:has%20part": {"@type": "@id"},
+		"schema:owner": {"@type": "@id"},
+		"skos:related": {"@type": "@id"}
+	},
+	"@graph": [
+		{"@id": "", "http://www.w3.org/2000/01/rdf-schema#comment": "generator: link-graph"},
+		{"@id": "People/Ada%20Lovelace.md", "@type": "schema:Person", "label": "Ada Lovelace",
+			"rel:body": ["unresolved#analytical%20engine"], "rel:has%20part": ["People/Ada%20Lovelace.md"]},
+		{"@id": "Projects/Café%20%231.md", "@type": "type:project", "label": "Café #1",
+			"schema:owner": ["People/Ada%20Lovelace.md"], "skos:related": ["People/Ada%20Lovelace.md"]},
+		{"@id": "unresolved#analytical%20engine", "label": "Analytical Engine"}
+	]
+}
+```
+(This copy is reflowed for space; the writer emits one key per line.) With props on, Ada gains, for example:
+- `"prop:born": [{"@value": "1815", "@type": "http://www.w3.org/2001/XMLSchema#integer"}]`
+- `"prop:tags": [{"@value": "maths"}, {"@value": "poet"}]`
+
+## P7-4. Copied props as literals
+
+| Value | Literal |
+|---|---|
+| string | plain literal, exactly as written (link text such as `[[Ada]]` stays a string) |
+| safe integer | `xsd:integer`, `String(n)` |
+| other finite number | `xsd:double`, `String(n)` (`1.5`, `1e+21`); rdflib parses both. CONFIRMED |
+| boolean | `xsd:boolean` `true`/`false` |
+| date `2026-12-18` / datetime `2026-12-18T10:00` | **plain string** (conservative). `xsd:dateTime` requires seconds (XSD 1.1, INFERRED), so Obsidian's `2026-12-18T10:00` is ill-typed in strict tools. rdflib accepted it without a warning, so rdflib proves nothing here. A later opt-in could type `YYYY-MM-DD` as `xsd:date` and append `:00` for `xsd:dateTime`. |
+| list | one triple per item, as a set: order and duplicates are lost (`[a, b, a]` gave 2 triples, CONFIRMED). Skip nested lists. |
+| nested object | **skip.** `rdf:JSON` (`"@type": "@json"`) works in jsonld.js, PyLD and rdflib (CONFIRMED). But the `.nt` side would need JCS-canonical JSON to stay isomorphic (the processors emitted sorted keys), so leave it for later. |
+| `null`, `[]`, NaN, ±Infinity | no triple |
+
+## P7-5. What is dropped
+
+- **`count` and `subpaths`:** dropped. Expressing them would need reification or RDF 1.2 triple terms, which is not worth it.
+- **Parallel edges:** they only arise from mapping two rels onto one IRI. They collapse into one triple, so document it.
+- **Self-loops** are fine (`has part` Ada → Ada round-tripped).
+- **Attachments** are ordinary nodes under their path IRI. The `attachment` flag is dropped, as in GraphML and CSV.
+- **`unresolved`** is implied by the `unresolved#` namespace.
+- **Labels** have no language tag.
+- **The whole output has no timestamp and no version**, so unchanged content gives unchanged bytes (CONFIRMED by regenerating).
+
+## P7-6. Ownership markers
+
+- **`.nt`:** `isOwn = /^# generator: link-graph\n/.test(text)`. rdflib parses the file with the comment, and the Turtle parser does too (CONFIRMED).
+- **`.jsonld`:** JSON has no comments, and these alternatives fail:
+  - **A top-level `"generator"` key:** with `@vocab` present, it turned **every triple into a named graph** (a blank-node graph name) in both PyLD and jsonld.js. Without `@vocab`, it is silently dropped, but jsonld.js safe mode raises "invalid property". **Don't use it.**
+  - **A keyword-like key (`"@generator"`)**, at the top level or in `@context`, is dropped, but it fails safe mode ("invalid property" / "reserved term"). **Don't use it.**
+  - **What works:** the dataset node `{"@id": "", rdfs:comment: "generator: link-graph"}`. It adds one ordinary triple, passes safe mode, and the `.nt` file carries the same triple.
+
+    Ownership test: `/"@graph":\s*\[\s*\{\s*"@id":\s*"",\s*"http:\/\/www\.w3\.org\/2000\/01\/rdf-schema#comment":\s*"generator: link-graph"/`. It matches both compact and pretty output. A note can never have the IRI `<base>` itself, because a vault path is never empty.
+
+## P7-7. Files, media types and tooling
+
+- **Paths:** `paths()` in `formats.ts` gains `nt: ${base}.nt` and `jsonld: ${base}.jsonld`.
+- **Media types:** `application/n-triples` and `application/ld+json`. Turtle would be `.ttl` and `text/turtle`.
+- **What's installed:** no Jena `riot`, `rapper` or `serdi` on this Mac.
+- **CI:** a dev-only `scripts/validate-ld.sh` (or Python) would:
+  1. create a temp venv;
+  2. `pip install rdflib pyld rfc3987`;
+  3. run the rfc3987 check on each IRI;
+  4. parse the `.nt` file;
+  5. run PyLD `to_rdf`;
+  6. run rdflib's JSON-LD parser;
+  7. check `isomorphic`.
+
+  Optionally it would also run `jsonld` (npm, dev-only) with `toRDF(doc, {safe: true})`, which is the strictest check found.
+- **Harmless noise:** rdflib 7.6.0 prints `ConjunctiveGraph`/`default_context` DeprecationWarnings during the JSON-LD and N-Quads parse.
+- **Don't rely on rdflib alone.** It is lenient (dateTime without seconds, `.a` locals) and also wrongly strict (NBSP in IRIs, `a\.`).
+
+## P7-8. Unrelated: does the `obsidian` CLI start the app? (docs only, not tested)
+
+`help.obsidian.md/cli` redirects to **obsidian.md/help/cli**. That page contradicts itself:
+- **It says the CLI starts the app:** "If Obsidian is not running, the first command you run launches Obsidian."
+- **The same callout says it doesn't run without the app:** "Obsidian CLI requires the Obsidian app to be running."
+- **Troubleshooting repeats that:** "Obsidian must be running. The CLI connects to the running Obsidian instance."
+
+So the stated behaviour is **launch on first command**, and the troubleshooting line describes the connection model. Other facts from the page:
+- It requires the 1.12.7+ installer.
+- It must be enabled under Settings → General → Command line interface.
+- `obsidian help` and `obsidian help <command>` exist; the page doesn't say whether `help` needs the app.
+
+On this Mac, `which obsidian` → `/Applications/Obsidian.app/Contents/MacOS/obsidian`, the app binary itself. So `obsidian help` was **not** run here, because it may well start the app (UNKNOWN).
