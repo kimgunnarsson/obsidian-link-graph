@@ -1,0 +1,15 @@
+{
+	"name": "obsidian-link-graph",
+	"description": "The agent skill of the Link Graph plugin for Obsidian.",
+	"owner": {
+		"name": "Kim Gunnarsson",
+		"url": "https://github.com/kimgunnarsson"
+	},
+	"plugins": [
+		{
+			"name": "link-graph",
+			"source": "./",
+			"description": "Query the link graph of an Obsidian vault through its Link Graph file."
+		}
+	]
+}

@@ -1,0 +1,219 @@
+.link-graph-view {
+	position: relative;
+	height: 100%;
+	min-height: 400px;
+}
+
+.link-graph-canvas {
+	position: absolute;
+	inset: 0;
+	/* A finger drags nodes and the camera; it must not scroll the page instead. */
+	touch-action: none;
+}
+
+.link-graph-message {
+	position: relative;
+	padding: var(--size-4-4);
+	color: var(--text-muted);
+}
+
+.link-graph-message:empty {
+	display: none;
+}
+
+/* Read by the view to turn theme variables into plain colours. */
+.link-graph-swatch {
+	position: absolute;
+	visibility: hidden;
+	pointer-events: none;
+}
+
+.link-graph-swatch.is-node {
+	color: var(--graph-node);
+}
+
+.link-graph-swatch.is-line {
+	color: var(--graph-line);
+}
+
+.link-graph-swatch.is-text {
+	color: var(--graph-text);
+	font-family: var(--font-interface);
+}
+
+.link-graph-swatch.is-dim {
+	color: var(--text-faint);
+}
+
+.link-graph-swatch.is-focused {
+	color: var(--interactive-accent);
+}
+
+.link-graph-swatch.is-unresolved {
+	color: var(--graph-node-unresolved, var(--graph-node, var(--text-muted)));
+}
+
+.link-graph-swatch.is-background {
+	color: var(--background-primary);
+}
+
+.link-graph-canvas {
+	transition: opacity 150ms ease-out;
+}
+
+.link-graph-canvas.is-entering {
+	opacity: 0;
+	transition: none;
+}
+
+.link-graph-canvas.is-over-node {
+	cursor: pointer;
+}
+
+.link-graph-canvas.is-pressed {
+	cursor: grab;
+}
+
+.link-graph-canvas.is-dragging {
+	cursor: grabbing;
+}
+
+.link-graph-swatch.is-red {
+	color: var(--color-red);
+}
+
+.link-graph-swatch.is-orange {
+	color: var(--color-orange);
+}
+
+.link-graph-swatch.is-yellow {
+	color: var(--color-yellow);
+}
+
+.link-graph-swatch.is-green {
+	color: var(--color-green);
+}
+
+.link-graph-swatch.is-cyan {
+	color: var(--color-cyan);
+}
+
+.link-graph-swatch.is-blue {
+	color: var(--color-blue);
+}
+
+.link-graph-swatch.is-purple {
+	color: var(--color-purple);
+}
+
+.link-graph-swatch.is-pink {
+	color: var(--color-pink);
+}
+
+.link-graph-legend {
+	position: absolute;
+	bottom: var(--size-4-2);
+	left: var(--size-4-2);
+	z-index: var(--layer-cover);
+	max-width: min(40%, 320px);
+	max-height: 50%;
+	overflow: auto;
+	padding: var(--size-4-1) var(--size-4-2);
+	border: var(--border-width) solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background-color: var(--background-primary);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.link-graph-legend summary {
+	cursor: pointer;
+}
+
+.link-graph-legend-row {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-2);
+	padding: var(--size-2-1) 0;
+}
+
+.link-graph-legend-row.is-unsupported {
+	color: var(--text-faint);
+}
+
+.link-graph-legend-dot {
+	flex: none;
+	width: var(--size-4-2);
+	height: var(--size-4-2);
+	border-radius: 50%;
+	background-color: var(--link-graph-group, var(--graph-node, var(--text-muted)));
+}
+
+.link-graph-legend-row.is-unsupported .link-graph-legend-dot {
+	opacity: 0.4;
+}
+
+.link-graph-legend-name {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.link-graph-controls {
+	position: absolute;
+	top: var(--size-4-2);
+	right: var(--size-4-2);
+	z-index: var(--layer-cover);
+	display: flex;
+	gap: var(--size-4-1);
+}
+
+.link-graph-forces {
+	position: absolute;
+	top: calc(var(--size-4-2) * 2 + var(--input-height));
+	right: var(--size-4-2);
+	z-index: var(--layer-popover);
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	width: 240px;
+	max-width: calc(100% - var(--size-4-4));
+	max-height: calc(100% - var(--size-4-12));
+	overflow: auto;
+	padding: var(--size-4-3);
+	border: var(--border-width) solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background-color: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	font-size: var(--font-ui-small);
+}
+
+.link-graph-forces-heading {
+	display: flex;
+	justify-content: space-between;
+}
+
+.link-graph-forces-value {
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+/* Newer versions of Obsidian add a readout of their own; ours works on all of them. */
+.link-graph-forces-row .slider-value {
+	display: none;
+}
+
+.link-graph-forces-row input {
+	width: 100%;
+}
+
+.link-graph-mode.is-active {
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.link-graph-canvas {
+		transition: none;
+	}
+}

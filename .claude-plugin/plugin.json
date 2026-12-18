@@ -1,0 +1,12 @@
+{
+	"name": "link-graph",
+	"version": "0.0.1",
+	"description": "Query the link graph of an Obsidian vault through its Link Graph file.",
+	"author": {
+		"name": "Kim Gunnarsson",
+		"url": "https://github.com/kimgunnarsson"
+	},
+	"homepage": "https://github.com/kimgunnarsson/obsidian-link-graph#agent-skill",
+	"repository": "https://github.com/kimgunnarsson/obsidian-link-graph",
+	"license": "MIT"
+}
