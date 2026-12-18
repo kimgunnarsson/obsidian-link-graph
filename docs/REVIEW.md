@@ -316,3 +316,44 @@ API-NOTES P7-1 rule 1 says "Document it". In my probe, `Cafe\u0301.md` and `Caf√
 | 9 test gaps | **Resolved.** The cleaning test covers `\r \v ESC DEL U+0085/2028/2029/202E`; `export-0.0.1.json` is loaded in Python and TS; the launcher is tested from a folder with a space |
 
 No regressions found. One small inconsistency: the JSON escape writes lower-case hex (`\u2028`, `serialise.ts:75`), while the linked-data writers use upper case. Both are valid.
+
+# 0.0.3 quoted property review
+
+Reviewed 2026-12-18: the uncommitted working tree compared with `5f009b8` (`src/groups.ts`, `tests/groups.test.ts`, README, API-NOTES). Code only. vitest: 26 files, 392 tests pass. Build passes. Lint shows the same single warning as before.
+
+## Verdict
+
+The fix is correct and minimal. Two lines of the parser changed: `QUOTED_NAME`, and the exact-name comparison. The bare-name path is unchanged.
+
+- **Linear time.** `QUOTED_NAME` (`^\s*"([^"\\]*)"\s*:([\s\S]*)$`) and the tokenizer's bracket rule (`"[^"]*"|[^\]"]`) each have alternatives that start differently, and nothing nests, so there is no backtracking blow-up. The 1000-character and 50-level limits still apply before parsing.
+- **Malformed input.** I probed these forms, and each answered in under 1 ms without throwing:
+  - an unterminated quote (`["type:person]`, `["a":"b]`);
+  - nested brackets (`[["a":b]]`);
+  - 999 quotes;
+  - repeated `"a"` runs;
+  - escaped quotes;
+  - a NUL character;
+  - tab and newline around the colon.
+
+  The malformed ones are all skipped.
+- **Skipping.** Escaped names, `["type"]`, `null`, `""` names, regex names and values, multi-word bare values and stray quotes are skipped, as before (see the test "skips the quoted-name forms it does not read").
+- **No regression.** Every earlier test passes, and the bare form `[type: person]` still matches by substring.
+- **Privacy.** No call site changed, so groups are still evaluated only against notes in the graph.
+- **Tests.** They follow the API-NOTES table line by line: exact name in any case; spaces and a colon inside quotes; whole word against part of the value; a list item; negation compared with a quoted `-person`.
+
+## Findings
+
+### 1. nit: three quoted forms are accepted though core was never checked on them
+The rule is to skip anything uncertain. The API-NOTES table covers neither of these, and the plugin reads both:
+- `[" ":x]`: a name that is only spaces.
+- `["a]b":x]`: a `]` inside a quoted name. The tokenizer allows it, but core's own scanner might end the bracket at the first `]`.
+
+A third form reaches the same code path:
+- `["type":a:b]`: a bare value holding `:`. It is read as part of the value. Core's split for the quoted form is unverified; the bare `[a:b:person]` matches nothing in core.
+
+None of these can be inserted by Obsidian's search UI, so the risk is low.
+**Fix:** check the three in the CLI and add them to the table, or skip them: a name that is empty after trimming, a name containing `[` or `]`, and a bare value containing `:`.
+
+### 2. nit: control characters in a quoted name are accepted
+`["\u0000":x]` and names with tabs or newlines are read. They are harmless, since they only ever match a property of that exact name.
+**Fix (optional):** add `[\u0000-\u001f]` to the skip rule, for symmetry with "uncertain means skip".

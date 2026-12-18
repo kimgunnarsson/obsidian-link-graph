@@ -139,7 +139,8 @@ changes within a few seconds. These parts of a query are understood:
 - `path:` and `file:` (part of the path or file name) and `tag:` (nested tags included), in
   any letter case;
 - `[property:value]`: part of the property's name, and part of its value, or whole words of
-  it with `[property:"value"]`; any item of a list may match;
+  it with `[property:"value"]`; a quoted name, as in `["property":"value"]`, is the whole
+  name; any item of a list may match;
 - `OR` in capitals, terms side by side (both must match), a leading `-`, and parentheses.
 
 A group whose query has anything else is skipped as a whole and greyed out in the legend.

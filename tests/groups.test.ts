@@ -188,6 +188,89 @@ describe('as core search does it', () => {
 		expect(matches('[rank:""]', number(''), number(5))).toEqual([false, false]);
 	});
 
+	// Each as `obsidian search` answered it in the app; see API-NOTES.
+	const vault = Object.entries({
+		person: { type: 'person' },
+		super: { type: 'superperson' },
+		words: { type: 'the person here' },
+		typename: { typename: 'person' },
+		spaced: { 'my type': 'person' },
+		upper: { Type: 'Person' },
+		list: { type: ['place', 'person'] },
+		colon: { 'a:b': 'person' },
+		padded: { ' type ': 'person' },
+		hyphen: { type: 'the-person-x' },
+	}).map(([name, frontmatter]) => note(`${name}.md`, { frontmatter }));
+	const found = (query: string) =>
+		matches(query, ...vault).flatMap((hit, i) => (hit ? [vault[i]!.name.slice(0, -3)] : []));
+	const whole = ['person', 'words', 'upper', 'list', 'hyphen'];
+	const part = ['person', 'super', 'words', 'upper', 'list', 'hyphen'];
+	const anyName = [
+		...['person', 'super', 'words', 'typename', 'spaced'],
+		...['upper', 'list', 'padded', 'hyphen'],
+	];
+
+	it.each<[string, string[]]>([
+		['["type":"person"]', whole],
+		['["type": "person"]', whole],
+		['["type" :"person"]', whole],
+		['[ "type" : "person" ]', whole],
+		['["TYPE":"PERSON"]', whole],
+		['["type":person]', part],
+		['[ "type":person]', part],
+		['["type":person ]', part],
+		['["Type":person]', part],
+		['["type":pers]', part],
+		['["type":"pers"]', []],
+		['["type":"the person"]', ['words']],
+		['["typ":"person"]', []],
+		['["ype":person]', []],
+		['["type ":person]', []],
+		['[" type ":person]', ['padded']],
+		['["my type":person]', ['spaced']],
+		['["y ty":person]', []],
+		['["a:b":person]', ['colon']],
+		['["type":"-person"]', ['hyphen']],
+		['[type: person]', anyName],
+		['[ type :person ]', anyName],
+		['[typ:person]', anyName],
+		['[my type:person]', ['spaced']],
+	])('matches %s as core does', (query, expected) => {
+		expect(found(query).sort()).toEqual([...expected].sort());
+	});
+
+	it('skips the quoted-name forms it does not read', () => {
+		for (const query of [
+			'["type"]',
+			'["type":null]',
+			'["type":"null"]',
+			'["":person]',
+			'[" ":x]',
+			'["a]b":x]',
+			'["a[b":x]',
+			'["a\tb":x]',
+			'["a\u0085b":x]',
+			'["type":a:b]',
+			'[type:a:b]',
+			'[a:b:person]',
+			'["/ty/":person]',
+			'["say \\"hi\\"":person]',
+			'["type""x":person]',
+			'[ty"pe":person]',
+			'["type":"person" "place"]',
+			'["type":"person"x]',
+			'["type":the person]',
+			'["type":(person)]',
+			'["type":person OR place]',
+			'["type":-person]',
+			'["type":/pers/]',
+			'["type":"/pers/"]',
+			`["${'a'.repeat(1000)}":b]`,
+		]) {
+			expect(parseQuery(query), query).toBeNull();
+		}
+	});
+
 	it('takes part of a property’s name', () => {
 		expect(matches('[an:5]', number(5))).toEqual([true]);
 		expect(matches('[ankh:5]', number(5))).toEqual([false]);

@@ -1,6 +1,6 @@
 {
 	"name": "link-graph",
-	"version": "0.0.2",
+	"version": "0.0.3",
 	"description": "Query the link graph of an Obsidian vault through its Link Graph file.",
 	"author": {
 		"name": "Kim Gunnarsson",

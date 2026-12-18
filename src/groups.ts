@@ -92,16 +92,24 @@ function hasWhole(text: string, wanted: string): boolean {
 	return false;
 }
 
+/** A quoted property name and what follows its colon. One with escapes is not read. */
+const QUOTED_NAME = /^\s*"([^"\\]*)"\s*:([\s\S]*)$/;
+
 /**
- * `[property:value]`, as core has it: the name is part of a property's name, a bare
- * value part of its value, a quoted value whole words of it. A list matches when
- * any item does.
+ * `[property:value]`, as core has it: a bare name is part of a property's name, a
+ * quoted name all of it; a bare value is part of the property's value, a quoted value
+ * whole words of it. All in any case. A list matches when any item does.
  */
 function property(body: string): Matcher | null {
 	const colon = body.indexOf(':');
 	if (colon < 0) return null;
-	const name = body.slice(0, colon).trim().toLowerCase();
-	const raw = body.slice(colon + 1).trim();
+	const exact = QUOTED_NAME.exec(body);
+	// Within quotes, spaces are part of the name.
+	const name = (exact ? exact[1]! : body.slice(0, colon).trim()).toLowerCase();
+	const raw = (exact ? exact[2]! : body.slice(colon + 1)).trim();
+	// Core was not checked on these.
+	// eslint-disable-next-line no-control-regex -- finding them is the point
+	if (exact && (name.trim() === '' || /[[\]\u0000-\u001f\u007f-\u009f]/.test(name))) return null;
 	const quoted = raw.length > 1 && raw.startsWith('"') && raw.endsWith('"');
 	const value = (quoted ? raw.slice(1, -1) : raw).toLowerCase();
 	if (name === '' || name.includes('"') || name.startsWith('/')) return null;
@@ -109,7 +117,7 @@ function property(body: string): Matcher | null {
 	if (value === 'null' || /^\/.*\/$/.test(value) || value.includes('"')) return null;
 	if (!quoted) {
 		// Words are matched one by one, and these start other operators.
-		if (value === '' || value === 'or' || /[\s()[\]]/.test(value)) return null;
+		if (value === '' || value === 'or' || /[\s()[\]:]/.test(value)) return null;
 		if (OPERATOR_START.test(value) || value.startsWith('/')) return null;
 	}
 	// `""` matches nothing in core.
@@ -117,7 +125,7 @@ function property(body: string): Matcher | null {
 		value !== '' && (quoted ? hasWhole(text, value) : text.includes(value));
 	return (note) =>
 		Object.entries(note.frontmatter).some(([key, held]) => {
-			if (!has(key, name)) return false;
+			if (exact ? key.toLowerCase() !== name : !has(key, name)) return false;
 			const items: unknown[] = Array.isArray(held) ? held : [held];
 			return items.some(
 				(item) =>

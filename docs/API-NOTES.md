@@ -818,6 +818,24 @@ Checked 2026-12-18 with CLI `search` in graph-export-test-vault. These correct o
 - A **quoted** value matches as whole words (`[title:"hub"]` matches `the hub-page` and `snake_hub_case`, not `hubbub`); `[p:""]` matches nothing.
 - `[p:null]`, quoted or not, matches empty values. In a value, a leading `-` negates and `<`/`>` compare. Several bare words are matched separately.
 
+Quoted property names, which Obsidian's search UI inserts, checked the same way for 0.0.3:
+
+| Query | Core matches |
+|---|---|
+| `["type":"person"]`, `["type": "person"]`, `["type" :"person"]`, `[ "type" : "person" ]`, `["TYPE":"PERSON"]` | the property named exactly `type`, any case, holding `person` as a whole word (`the person here`, `the-person-x`, an item of a list; not `superperson`) |
+| `["type":person]`, `[ "type":person]`, `["type":person ]` | the same property, `person` as part of the value |
+| `["typ":person]`, `["ype":person]`, `["y ty":person]`, `["type ":person]` | nothing: a quoted name is **exact**, and its spaces count |
+| `[" type ":person]`, `["my type":person]`, `["a:b":person]` | only the property of exactly that name, space or colon included |
+| `[type: person]`, `[ type :person ]`, `[typ:person]` | every property whose name contains it (`typename`, `my type`) |
+| `[a:b:person]`, `["":person]`, `["type":""]` | nothing |
+| `["type"]`, `[type]` | the property exists (exact and substring name in turn) |
+| `["type":null]`, `["type":"null"]` | an empty value or the text `null` |
+| `["say \"hi\"":person]` | the property `say "hi"`: quoted names take backslash escapes |
+| `["type":"-person"]` / `["type":-person]` | whole word `-person` / negation |
+
+The plugin skips `[p]`, `null`, a quoted name that is blank or holds a backslash, bracket or control
+character, and a bare value holding `:` (the last four of these not all checked in core).
+
 **Skipped by the plugin** (the whole group): anything outside `path:`, `file:`, `tag:`, `[p:v]`, `OR`, `-` and parentheses; regexes, including `[p:/re/]` and a regex name; other leading-slash forms (`/a/b`, `/a.b`); `[p]` without a value; `null`; bare values of several words; values starting with `-`, `<`, `>` or `=`; quoted `tag:` (core rejects it); queries over 1000 characters or nested over 50 deep.
 
 ## 4. Reading `graph.json`
