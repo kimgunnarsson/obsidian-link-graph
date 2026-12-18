@@ -111,11 +111,10 @@
 }
 
 .link-graph-legend {
-	position: absolute;
-	bottom: var(--size-4-2);
-	left: var(--size-4-2);
-	z-index: var(--layer-cover);
-	max-width: min(40%, 320px);
+	/* Gives way before the Forces panel does. */
+	flex: 0 10 auto;
+	min-height: var(--size-4-8);
+	max-width: min(100%, 320px);
 	max-height: 50%;
 	overflow: auto;
 	padding: var(--size-4-1) var(--size-4-2);
@@ -153,32 +152,57 @@
 	opacity: 0.4;
 }
 
+.link-graph-legend-heading {
+	margin-top: var(--size-4-1);
+	color: var(--text-faint);
+}
+
+.link-graph-legend-line {
+	flex: none;
+	width: var(--size-4-3);
+	height: 2px;
+	background-color: var(--link-graph-group, var(--graph-line));
+}
+
 .link-graph-legend-name {
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
 }
 
-.link-graph-controls {
+.link-graph-side {
 	position: absolute;
 	top: var(--size-4-2);
 	right: var(--size-4-2);
+	bottom: var(--size-4-2);
 	z-index: var(--layer-cover);
 	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: var(--size-4-2);
+	max-width: calc(100% - var(--size-4-4));
+	/* The graph beside and below what is here stays in reach. */
+	pointer-events: none;
+}
+
+.link-graph-side > * {
+	pointer-events: auto;
+}
+
+.link-graph-controls {
+	display: flex;
+	flex: none;
 	gap: var(--size-4-1);
 }
 
 .link-graph-forces {
-	position: absolute;
-	top: calc(var(--size-4-2) * 2 + var(--input-height));
-	right: var(--size-4-2);
-	z-index: var(--layer-popover);
 	display: flex;
+	flex: 0 1 auto;
 	flex-direction: column;
 	gap: var(--size-4-2);
 	width: 240px;
-	max-width: calc(100% - var(--size-4-4));
-	max-height: calc(100% - var(--size-4-12));
+	max-width: 100%;
+	min-height: 0;
 	overflow: auto;
 	padding: var(--size-4-3);
 	border: var(--border-width) solid var(--background-modifier-border);

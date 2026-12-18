@@ -29,6 +29,7 @@ describe('view and layout', () => {
 			renderer: {
 				holdFrame: () => {},
 				easing: () => false,
+				follow: () => false,
 				refresh: () => {},
 				highlight: () => {},
 				restyle: () => {},

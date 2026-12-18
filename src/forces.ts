@@ -208,6 +208,9 @@ export class Physics {
 	private readonly simulation: Simulation<Body, undefined>;
 	private readonly springs: Spring[];
 
+	/** Ticks left of a layout from the start. */
+	private left = 0;
+
 	/** Nodes without a position get d3's spiral. */
 	constructor(
 		nodes: Body[],
@@ -255,17 +258,45 @@ export class Physics {
 
 	/** Whether there is movement to come. */
 	get running(): boolean {
-		return this.alpha >= ALPHA_MIN || this.simulation.alphaTarget() >= ALPHA_MIN;
+		return (
+			this.opening ||
+			this.alpha >= ALPHA_MIN ||
+			this.simulation.alphaTarget() >= ALPHA_MIN
+		);
+	}
+
+	/** Whether a layout from the start is under way, not yet disturbed. */
+	get opening(): boolean {
+		return this.left > 0;
 	}
 
 	reheat(): void {
+		// From here on it is live motion, which cools as d3 does.
+		if (this.opening) {
+			this.left = 0;
+			this.simulation.alphaDecay(ALPHA_DECAY);
+		}
 		this.simulation.alpha(Math.max(this.alpha, REHEAT));
 	}
 
-	/** Runs as many ticks as asked, or until it comes to rest, which ends any pins. */
-	step(ticks: number): void {
-		for (let i = 0; i < ticks && this.running; i++) this.simulation.tick();
+	/**
+	 * Runs as many ticks as asked, fewer if `over` says time is up, or until it
+	 * comes to rest, which ends any pins.
+	 */
+	step(ticks: number, over: () => boolean = () => false): void {
+		for (let i = 0; i < ticks && this.running; i++) {
+			this.tick();
+			if (over()) break;
+		}
 		if (!this.running) this.unfix();
+	}
+
+	private tick(): void {
+		this.simulation.tick();
+		if (this.left > 0 && --this.left === 0) {
+			this.simulation.alphaDecay(ALPHA_DECAY).alpha(0);
+			this.unfix();
+		}
 	}
 
 	/** Lets every node move again. */
@@ -287,23 +318,19 @@ export class Physics {
 
 	/**
 	 * A layout from the start, of so many ticks. Nodes that were fixed for it are
-	 * let go when it is done.
+	 * let go when it is done. The same ticks can be taken by `step` instead.
 	 */
 	settling(ticks: number): Work {
 		// Fewer ticks still have to cool all the way.
 		const decay = ticks < 300 ? 1 - ALPHA_MIN ** (1 / ticks) : ALPHA_DECAY;
 		this.simulation.alphaDecay(decay).alpha(1);
-		let left = ticks;
+		this.left = ticks;
 		return (over) => {
-			while (left > 0) {
-				this.simulation.tick();
-				left--;
+			while (this.opening) {
+				this.tick();
 				if (over()) break;
 			}
-			if (left > 0) return false;
-			this.simulation.alphaDecay(ALPHA_DECAY).alpha(0);
-			this.unfix();
-			return true;
+			return !this.opening;
 		};
 	}
 

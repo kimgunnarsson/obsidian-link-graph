@@ -473,6 +473,67 @@ export class Ticks {
 	}
 }
 
+/** The part of the graph a view is framed on. */
+export interface Extent {
+	x: [number, number];
+	y: [number, number];
+}
+
+/** How often the framing takes a new aim, and how it eases there. */
+const REFRAME_MS = 250;
+const FRAME_TAU_MS = 200;
+
+/** `extent`, widened about its centre to span at least `width` by `height`. */
+function atLeast({ x, y }: Extent, width: number, height: number): Extent {
+	const widen = ([low, high]: [number, number], least: number): [number, number] => {
+		const more = Math.max(least - (high - low), 0) / 2;
+		return [low - more, high + more];
+	};
+	return { x: widen(x, width), y: widen(y, height) };
+}
+
+/** Eases the framing after a graph that is still spreading out. */
+export class Framing {
+	private box: Extent | null = null;
+	private goal: Extent | null = null;
+	private at = 0;
+	private aimed = 0;
+	private last = false;
+
+	/**
+	 * The box to show now. While the graph moves it is never smaller than `least`;
+	 * `null` says it has come to rest, and `done` that the box is all but there.
+	 * `snap` jumps to each new aim.
+	 */
+	step(
+		now: number,
+		extent: () => Extent,
+		least: [number, number] | null,
+		snap = false,
+	): { box: Extent; aimed: boolean; done: boolean } {
+		const rest = least === null;
+		const aim = !this.goal || (rest ? !this.last : now - this.aimed >= REFRAME_MS);
+		if (aim) {
+			this.goal = rest ? extent() : atLeast(extent(), ...least);
+			this.aimed = now;
+			this.last = rest;
+		}
+		const goal = this.goal!;
+		const share = snap || !this.box ? 1 : 1 - Math.exp(-(now - this.at) / FRAME_TAU_MS);
+		this.at = now;
+		const from = this.box ?? goal;
+		const ease = (axis: 'x' | 'y'): [number, number] => [
+			lerp(from[axis][0], goal[axis][0], share),
+			lerp(from[axis][1], goal[axis][1], share),
+		];
+		const box = (this.box = { x: ease('x'), y: ease('y') });
+		const span = Math.max(goal.x[1] - goal.x[0], goal.y[1] - goal.y[0]);
+		const off = (axis: 'x' | 'y') =>
+			Math.max(...[0, 1].map((i) => Math.abs(box[axis][i]! - goal[axis][i]!)));
+		return { box, aimed: aim, done: rest && Math.max(off('x'), off('y')) <= span / 500 };
+	}
+}
+
 /** Follows a press wherever the pointer goes, until the returned function is called. */
 export function followPointer(
 	target: Pick<Window, 'addEventListener' | 'removeEventListener'>,

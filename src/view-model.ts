@@ -1,5 +1,7 @@
 import type { MultiDirectedGraph } from 'graphology';
 import { Forces, readForces } from './forces';
+import type { PaletteName } from './groups';
+import { edgeTone, relTones } from './link-colours';
 import { summarise } from './serialise';
 
 /** Above this the view shows a message, as layout would freeze the app. */
@@ -29,6 +31,7 @@ export interface ViewOptions {
 	clickAction: 'open' | 'highlight';
 	/** Colour nodes by the core graph's colour groups too. */
 	coreGroups: boolean;
+	colourLinks: boolean;
 	/** The layout sliders. */
 	forces: Forces;
 }
@@ -69,6 +72,7 @@ export function viewOptions(get: (key: string) => unknown): ViewOptions {
 		unresolved: flag('unresolved', false),
 		clickAction: get('clickAction') === 'highlight' ? 'highlight' : 'open',
 		coreGroups: flag('coreGroups', false),
+		colourLinks: flag('colourLinks', false),
 		forces: readForces(get),
 	};
 }
@@ -85,6 +89,9 @@ export interface DisplayNode {
 export interface DisplayEdge {
 	source: string;
 	target: string;
+	/** The link types it stands for, and its colour, when links are coloured. */
+	rels?: string[];
+	tone?: PaletteName;
 }
 
 export type Display =
@@ -147,8 +154,20 @@ export function displayGraph(
 			if (from === target || !shown.has(target) || !wanted(attributes.rel)) return;
 			// One hop from the filter: not links among the notes outside it.
 			if (!entries.has(from) && !entries.has(target)) return;
-			edges.set(JSON.stringify([from, target]), { source: from, target });
+			const id = JSON.stringify([from, target]);
+			const edge = edges.get(id) ?? { source: from, target };
+			if (options.colourLinks) {
+				edge.rels = [...new Set([...(edge.rels ?? []), attributes.rel as string])].sort(compare);
+			}
+			edges.set(id, edge);
 		});
+	}
+	if (options.colourLinks) {
+		const tones = relTones(Object.keys(summarise(graph).edgeRels));
+		for (const edge of edges.values()) {
+			const tone = edgeTone(edge.rels!, tones);
+			if (tone) edge.tone = tone;
+		}
 	}
 
 	return {

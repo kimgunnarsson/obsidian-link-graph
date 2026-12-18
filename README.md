@@ -107,6 +107,13 @@ View options:
 - Show neighbours outside the filter: adds notes one link away, drawn dimmer.
 - Show unresolved links: adds links to notes that do not exist yet.
 - Use core graph colour groups: off by default, described below.
+- Colour links by type: off by default. Links made in properties get a theme colour for
+  each property name, picked by the name, so it stays when links are filtered out and
+  rarely moves when you add a type; past eight types colours are shared, and links in the
+  text and embeds keep the usual colour. Hovering or pinning a note then keeps its links'
+  colours, with text links brightened to the graph's text colour; a highlighted path still
+  takes the accent colour. A line that stands for several types takes the first property
+  name's colour, and the legend lists it under that name.
 
 ### Forces
 
@@ -150,7 +157,9 @@ That includes plain words, `content:`, `line:` and `section:`, `[property]` with
 regular expression in core; it is read as plain text only when it is a single word at the
 end of the query or closed by a second slash. Queries over 1000 characters are skipped too.
 
-A legend at the bottom left lists the groups. Point at a row to pick out its nodes.
+A legend at the top right, under the buttons, lists the groups and, with **Colour links by
+type** on, the link types drawn and the text links. Point at a row to pick out its nodes, or
+its links and the notes at their ends. Select **Legend** to fold it away.
 Missing notes are never coloured. Neighbours outside the filter stay dim; one that a core
 group matches shows that group's colour, dimmed as much.
 
@@ -163,6 +172,9 @@ drawn, in either direction; missing notes and attachments can end a path but not
 With two notes pinned, clicking one of them unpins it and leaves the other, and clicking
 any other note starts over there. Click a single pinned note again, click empty space or
 press Esc to clear. Cmd/Ctrl-click still opens the note. Pins are not saved.
+
+A graph opens at once and settles as you watch (above 1,000 notes, 300 on mobile, it is
+redrawn now and then); panning, zooming or dragging stops the view following it.
 
 Drag a note (or its label) to move it: up to 1,000 notes (300 on mobile), the
 rest follows under the same forces, and settles when you let go. Positions last until the

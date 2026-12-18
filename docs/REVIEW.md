@@ -357,3 +357,103 @@ None of these can be inserted by Obsidian's search UI, so the risk is low.
 ### 2. nit: control characters in a quoted name are accepted
 `["\u0000":x]` and names with tabs or newlines are read. They are harmless, since they only ever match a property of that exact name.
 **Fix (optional):** add `[\u0000-\u001f]` to the skip rule, for symmetry with "uncertain means skip".
+
+# 0.0.4 review
+
+Reviewed 2026-12-18: the uncommitted working tree compared with `f7d78bf` (0.0.3), code only. I did not use the test vault and edited no source files.
+
+## Checks run
+
+| Check | Result |
+|---|---|
+| `npm run build` | passes |
+| `npx vitest run` | 28 files, 404 tests pass |
+| `npm run lint` | 0 errors, 1 warning, the same one as before |
+
+## Findings
+
+### 1. should-fix: a slider moved while a big graph opens freezes it half laid out
+This is the `slices` opening, for more nodes than the live cap.
+
+**Path:**
+1. `proceed()` sets `job = 'layout'`.
+2. A slider calls `reshape()` (`view.ts:1074`). That sets `reshapeAfter = !this.progressive`, which is false, and calls `interrupt()`.
+3. `interrupt()` → `abandon()` sets `this.progressive = null` (`view.ts:612`) and schedules a draw.
+4. In `draw()`, `fresh = !this.renderer || this.unfinished()` (`view.ts:445`) is now **false**:
+   - `progressive` was just cleared;
+   - `this.physics` is null in the slices path.
+5. So `planLayout` gets `placedAt` for every node. Then `added` is empty, `ticks = 0` and there is no physics.
+6. `present` shows the nodes where the last 250 ms redraw left them, and nothing moves again.
+
+That contradicts "a slider change restarts from the seed". A data change mid-opening is fine: it goes through `draw()` while `progressive` is still set.
+**Fix:** keep the fact that an opening was interrupted for the next draw, for example a `reseed` flag set in `reshape()` before `interrupt()` and read in `fresh`. Or let `abandon()` leave `progressive` for `draw()` to clear. Add an `opening.test.ts` case: a slider during `slices`, then the positions must equal `layOut` with the new forces.
+
+### 2. should-fix: the longest-frame regression is probably a wasted full redraw in `mount`
+- `sigma.setGraph()` ends in a synchronous `this.refresh()` (sigma `setGraph`), which reprocesses every node and edge and renders.
+- In an opening, `mount` then calls `renderer.startFollow()`. That sets a custom bbox, which changes the normalisation, and then calls `sigma.refresh()` synchronously **again** (`sigma-adapter.ts:731`).
+- `settleArrows(false)` then runs `highlight()`.
+
+So the mount task processes the whole graph twice, and the first pass uses a bbox that is thrown away at once. The fixed-path mount also did two full passes (`setGraph`, then `settleArrows` → `refresh`). But there the first pass was not throw-away, and the opening adds the bbox and `measure` work on top.
+
+In `slices` there is a second contributor. Each redraw (`show()` every 250 ms) updates all positions (`plan.finish` → `updateEachNodeAttributes`), so sigma fully reprocesses on the next animation frame. `Chunks` runs an 8 ms work slice in that same frame.
+
+Cheap cuts, to measure with `performance.mark` around `mount` and `show`:
+1. Start following **before** `setGraph`: set up the framing and custom bbox first. Then setGraph's own refresh is the only full pass. Or have `startFollow` call `scheduleRefresh()` rather than `refresh()`: the canvas is still `is-entering` (opacity 0), so a stale first render is never seen.
+2. In `proceed`, give a redraw its own chunk: return `false` straight after `show()`, without running `plan.work` in the same task, and skip the next slice in the frame where sigma processes.
+3. For `slices` only, consider `renderLabels: false` until the layout is done. Label layout over 2,000 nodes is a large share of each pass, and labels on nodes that are still moving are not worth it.
+
+### 3. nit: link colours move when a link type is added to the vault
+`relTones` assigns palette colours in name order over all the vault's property rels, so adding `alpha` shifts every later type to the next colour. The README says "the same one whatever is filtered out", which is true. But "stable" doesn't hold across vault edits.
+**Fix (optional):** derive the colour from a hash of the rel name, as with node seeds. Or say in the README that colours follow name order over the vault's link types.
+
+### 4. nit: a link with several types is coloured by one but listed under all
+- `edgeTone` takes the first property rel by name.
+- `linkRows` lists the link under every rel it carries.
+
+Hovering the `related` row can therefore light a line drawn in `owner`'s colour. A rel literally named `Text links` would also show twice under one name (the lit ids are by index, so nothing breaks).
+**Fix:** list a link only under the rel that gives its colour, or show its colour in the row as a mixed swatch. Rename the plain row to something that can't be a property name, for example *Links in text*, in italics.
+
+### 5. nit: `linkRows` is O(types × links)
+`links.filter(...)` runs once for each rel. With hundreds of rels and 10,000+ drawn links, that is millions of `includes` calls on every recolour.
+**Fix:** one pass that groups links by rel.
+
+### 6. nit: test gaps
+- Item 1: a slider during `slices`. There is also no test that a **data change** mid-opening restarts from the seed, for either opening.
+- Reduced motion: `setUp(reduced)` exists in `opening.test.ts`, but no test uses it. Add one that checks `present(..., null)` takes the compute-then-show path with no loop.
+- A drag during `animate`: it should end the opening (`left = 0`, live decay), and `holdFrame` should stop the following.
+- The shader rule (`LINE_COLOUR`) isn't checked. A JS mirror of the formula, tested so that with every `keep` false it equals the 0.0.3 `mix(u_line, u_focused, member)`, would protect "option off renders as before".
+- No DOM test covers the "Link types" legend rows or their hover.
+
+## Verified clean (no action)
+
+- **Determinism:**
+  - `Physics.tick()` counts `left` per tick, whether the ticks come from `settling()` slices or from `step()` in frames, so the ticks are the same in either path.
+  - `step`'s `over` only bounds how many ticks a frame takes.
+  - Tests check positions equal to `layOut` at 16, 33 and 250 ms frames for `animate`, and for `slices` under a slow clock.
+  - A drag (`reheat`) during an opening switches to live decay, so the result depends on the drag, as it should.
+- **Lifecycle:**
+  - The frame loop ends when the physics is at rest and `follow()` reports done. The ease is about 1.2 s with a 200 ms time constant to within span/500.
+  - `abandon()` cancels chunks and the progressive state; the test "leaves no loop when dropped" covers both openings.
+  - `Framing` uses timestamps only, with no timers.
+  - Any camera `updated` event (pan, zoom, `fit`), and `holdFrame` / `releaseFrame`, end the following.
+  - Reduced motion (`duration(1) === 0`) gives `opening = null`, the old path.
+  - A pane with no size makes `follow` return false, so the loop runs only while there is physics.
+- **Link colours, option off:**
+  - `displayGraph` makes the same `DisplayEdge` objects, with `rels` and `tone` absent.
+  - `planLayout` adds edges with `{}`, as before.
+  - In the shader, `accents` equals `weights` when no lit item keeps its colour. Then `plain = u_line` and `mix(…, u_focused, accent)` is the old formula, and the arrowheads are unchanged.
+  - The edge z-order is still lit above unlit (2 against 0).
+- **Link colours, option on:**
+  - The tint comes in as a vertex attribute from the edge reducer, so it is set on process, not each frame.
+  - `keep` follows: hovered and pinned notes keep their colours (`keep: this.colourLinks`), legend link rows keep theirs, and paths and group rows take the accent.
+  - The `around` cache is cleared in `present`, and toggling the option changes `shown`.
+  - The rel filter is applied before `rels` are collected, so the legend and the colours agree.
+- **Privacy:** tones and the legend come from the built vault graph (`held`) and from drawn edges only. Excluded notes and their links are never in either.
+- **Legend layout:**
+  - It is pure CSS: one `link-graph-side` column holds the buttons, the Forces panel and the legend.
+  - The legend shrinks first (`flex-shrink: 10`, `min-height`) and scrolls (`overflow: auto`, `max-height: 50%`). It can't overlap the panel, and both are limited to the pane's width.
+  - `pointer-events: none` on the column keeps the graph reachable around them.
+  - DOM order matches visual and keyboard order.
+  - `<details>` / `<summary>` stays the collapsible, and rows are focusable with focus and blur hover.
+  - The Forces panel still restores focus through `root.doc`.
+- **No regressions** in groups, click modes or Forces. The click-mode toggle no longer interrupts a `slices` opening, which is correct, since it changes no positions.

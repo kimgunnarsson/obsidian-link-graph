@@ -196,6 +196,12 @@ export default class LinkGraphPlugin extends Plugin {
 							displayName: 'Use core graph colour groups',
 							default: false,
 						},
+						{
+							type: 'toggle',
+							key: 'colourLinks',
+							displayName: 'Colour links by type',
+							default: false,
+						},
 					],
 				};
 			},

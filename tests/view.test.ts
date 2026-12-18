@@ -51,6 +51,7 @@ describe('viewOptions', () => {
 			unresolved: false,
 			clickAction: 'open',
 			coreGroups: false,
+			colourLinks: false,
 			forces: DEFAULT_FORCES,
 		});
 		expect(viewOptions(() => 'highlight').clickAction).toBe('highlight');

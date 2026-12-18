@@ -9,7 +9,7 @@ import {
 	setIcon,
 	setTooltip,
 } from 'obsidian';
-import { DirectedGraph } from 'graphology';
+import { DirectedGraph, MultiDirectedGraph } from 'graphology';
 import type { GraphCache, GraphEvent } from './graph-cache';
 import { Colours, nodeLook } from './graph-style';
 import {
@@ -23,6 +23,7 @@ import {
 	rgbColour,
 	Tint,
 } from './groups';
+import { Link, LinkRow, linkRows, relTones } from './link-colours';
 import {
 	Chunks,
 	DEFAULT_FORCES,
@@ -71,6 +72,18 @@ import {
 	unknownRels,
 	viewOptions,
 } from './view-model';
+
+/**
+ * How a fresh drawing opens: the simulation in motion, or, for a graph too big for
+ * that, redrawn now and then while it is worked out.
+ */
+type Opening = 'animate' | 'slices';
+
+/** How often a big graph is redrawn while its layout is worked out. */
+const REDRAW_MS = 250;
+
+/** The most of a frame that simulation ticks may take. */
+const TICK_MS = 8;
 
 /** Above this many nodes, the first drawing is spread over several tasks. */
 const DRAW_APART_ABOVE = 500;
@@ -173,6 +186,9 @@ export function createGraphViewClass(host: ViewHost) {
 		/** The colour of each node in a group, and what was drawn from it. */
 		private colours: Colouring = { tints: new Map(), legend: [] };
 		private coloured = '';
+		/** The legend's link types, when links are coloured by them. */
+		private links: LinkRow[] = [];
+		private colourLinks = false;
 		/** The core graph's groups, while this view asks for them. */
 		private core: CoreWatch;
 		private notice: selecting.Notice;
@@ -195,6 +211,10 @@ export function createGraphViewClass(host: ViewHost) {
 		/** A layout worked out over several frames, and what it is for. */
 		private chunks: Chunks;
 		private job: 'layout' | 'reshape' | null = null;
+		/** A big graph on screen whose layout is still being worked out. */
+		private progressive: { dragged: Set<string> } | null = null;
+		/** What is on screen was left half laid out, so the next drawing starts over. */
+		private reseed = false;
 		/** The sliders moved while a new drawing was on its way. */
 		private reshapeAfter = false;
 		private readonly gesture = new Gesture();
@@ -221,12 +241,14 @@ export function createGraphViewClass(host: ViewHost) {
 			this.root = containerEl.createDiv({ cls: 'link-graph-view' });
 			this.canvas = this.root.createDiv({ cls: 'link-graph-canvas' });
 			this.message = this.root.createDiv({ cls: 'link-graph-message' });
+			// Buttons, then the Forces panel, then the legend, one under another.
+			const side = this.root.createDiv({ cls: 'link-graph-side' });
 			this.notice = new selecting.Notice(
 				(text) => this.message.setText(text),
 				(callback) => window.setTimeout(callback, NOTICE_MS),
 				(timer) => window.clearTimeout(timer),
 			);
-			this.controls = this.root.createDiv({ cls: 'link-graph-controls' });
+			this.controls = side.createDiv({ cls: 'link-graph-controls' });
 			this.mode = this.controls.createEl('button', {
 				cls: 'link-graph-mode',
 				attr: { type: 'button' },
@@ -243,7 +265,7 @@ export function createGraphViewClass(host: ViewHost) {
 				(timer) => window.clearTimeout(timer),
 			);
 			this.panel = new ForcesPanel(
-				this.root,
+				side,
 				this.controls,
 				(forces) => {
 					const before = this.forces;
@@ -267,7 +289,7 @@ export function createGraphViewClass(host: ViewHost) {
 				() => this.now(),
 			);
 			this.core = this.watchCore();
-			this.legend = this.root.createEl('details', {
+			this.legend = side.createEl('details', {
 				cls: 'link-graph-legend',
 				attr: { open: '' },
 			});
@@ -397,12 +419,14 @@ export function createGraphViewClass(host: ViewHost) {
 			this.forces = options.forces;
 			if (reshaped) this.panel.show(options.forces);
 
+			this.colourLinks = options.colourLinks;
 			// Most edits leave the picture alone; do not lay it out again for those.
+			// (An opening that is interrupted starts over, from the same seed.)
 			this.showMode(options.clickAction);
 			const max = Platform.isMobile ? MAX_MOBILE_NODES : MAX_VIEW_NODES;
 			const display = displayGraph(paths, graph, options, max);
 			const unknown = unknownRels(graph, options);
-			const shown = JSON.stringify([display, options.arrows, unknown]);
+			const shown = JSON.stringify([display, options.arrows, options.colourLinks, unknown]);
 			// A drawing on its way was made for the old forces, so make it again.
 			const stale = reshaped && this.job === 'layout';
 			if (shown === this.shown && !stale) {
@@ -419,30 +443,40 @@ export function createGraphViewClass(host: ViewHost) {
 			// Its result is about to be laid over; do it again afterwards.
 			if (this.job === 'reshape') this.reshapeAfter = true;
 			this.finishMoving();
+			// Half way through an opening there are no positions worth keeping.
+			const fresh = !this.renderer || this.unfinished() || this.reseed;
 			const plan = planLayout(
 				display.nodes,
 				display.edges,
-				(key) => this.placedAt(key),
+				fresh ? () => undefined : (key) => this.placedAt(key),
 				this.forces,
 			);
+			const opening: Opening | null =
+				!fresh || plan.ticks === 0 || this.duration(1) === 0
+					? null
+					: this.withinCap(display.nodes.length)
+						? 'animate'
+						: 'slices';
+			this.dropProgressive();
 			this.job = 'layout';
 			// Setting up the renderer and drawing are each some 100 ms for a big graph,
 			// so there they are tasks of their own, after the layout's last.
-			const apart = display.nodes.length > DRAW_APART_ABOVE;
-			let laid = false;
+			// An opening has no layout to wait through first, so it gets one here.
+			const apart = opening !== null || display.nodes.length > DRAW_APART_ABOVE;
+			let laid = opening !== null;
 			this.chunks.run(
 				(over) => {
 					if (!laid) {
 						laid = plan.work(over);
 						return laid && !apart;
 					}
-					if (this.renderer || this.warmed) return true;
+					if (!apart || this.renderer || this.warmed) return true;
 					this.warmed = this.createRenderer(new DirectedGraph());
 					return false;
 				},
 				() => {
 					this.job = null;
-					this.present(plan, options.arrows, message);
+					this.present(plan, options.arrows, message, opening);
 				},
 				// This also takes down "Laying out…".
 				(error) => this.failed(error),
@@ -462,12 +496,28 @@ export function createGraphViewClass(host: ViewHost) {
 				: undefined;
 		}
 
-		/** Shows a finished layout. */
-		private present(plan: Plan, arrows: boolean, message: string) {
+		private dropProgressive() {
+			if (this.progressive) this.reseed = true;
+			this.progressive = null;
+		}
+
+		/** Whether an opening is under way, so positions are not final. */
+		private unfinished(): boolean {
+			return this.progressive !== null || (this.physics?.opening ?? false);
+		}
+
+		/** Shows a layout: finished, or about to open. */
+		private present(
+			plan: Plan,
+			arrows: boolean,
+			message: string,
+			opening: Opening | null = null,
+		) {
 			try {
 				this.notice.stand(message);
+				this.reseed = false;
 				// A layout still in motion carries on in the new graph.
-				const running = this.physics?.running ?? false;
+				const running = !opening && (this.physics?.running ?? false);
 				this.finishMoving();
 				this.endDrag();
 				this.physics = null;
@@ -479,9 +529,15 @@ export function createGraphViewClass(host: ViewHost) {
 				this.hovering.keep((key) => this.lit.has(key) || drawing.hasNode(key));
 				this.around.clear();
 
-				if (!this.renderer) this.mount(drawing);
+				if (!this.renderer) this.mount(drawing, opening);
+				else if (opening) this.reopen(this.renderer, drawing);
 				else this.update(this.renderer, drawing, was);
 				this.renderer?.configure({ arrows });
+				if (opening === 'animate') {
+					this.physics = plan.physics;
+					this.ticks.reset();
+					this.loop.start();
+				} else if (opening === 'slices') this.proceed(plan, message);
 				const moved = this.reshapeAfter;
 				this.reshapeAfter = false;
 				// Motion carried over from before the update leaves the old notes where
@@ -499,6 +555,51 @@ export function createGraphViewClass(host: ViewHost) {
 			} catch (error) {
 				this.failed(error);
 			}
+		}
+
+		/** Works out a big graph's layout behind it, showing how far it has got. */
+		private proceed(plan: Plan, message: string) {
+			const progressive = (this.progressive = { dragged: new Set<string>() });
+			this.job = 'layout';
+			this.notice.stand('Laying out…');
+			const show = () => {
+				plan.finish(undefined, progressive.dragged);
+				this.renderer?.follow(false, true);
+			};
+			let shown = this.now();
+			// A redraw and a slice of the layout never share a frame: sigma takes in
+			// what has moved in the frame after. The seeded picture is the first.
+			let wait = 2;
+			let laid = false;
+			this.chunks.run(
+				(over) => {
+					if (wait > 0) {
+						wait--;
+						return false;
+					}
+					if (laid) {
+						show();
+						return true;
+					}
+					if (this.now() - shown >= REDRAW_MS) {
+						shown = this.now();
+						show();
+						wait = 1;
+					} else laid = plan.work(over);
+					return false;
+				},
+				() => {
+					this.job = this.progressive = null;
+					this.notice.stand(message);
+					// To the final framing, if the camera has been left alone.
+					this.loop.start();
+					if (this.reshapeAfter) {
+						this.reshapeAfter = false;
+						this.reshape();
+					}
+				},
+				(error) => this.failed(error),
+			);
 		}
 
 		private failed(error: unknown) {
@@ -525,6 +626,7 @@ export function createGraphViewClass(host: ViewHost) {
 			this.reshaping = null;
 			this.chunks.cancel();
 			this.job = null;
+			this.dropProgressive();
 		}
 
 		/** Drops a drawing on its way, to make it again with what holds now. */
@@ -535,26 +637,36 @@ export function createGraphViewClass(host: ViewHost) {
 		}
 
 		/**
-		 * The first picture is the finished layout, with a short fade and zoom. Setting
+		 * The first picture fades in: a finished layout with a short zoom, an opening one
+		 * framed as it stands. Setting
 		 * sigma up is one task that is not sliced: about 250 to 300 ms at 2,000 notes, once.
 		 * The node limit caps it, and core takes as long to open a big graph.
 		 */
-		private mount(graph: DirectedGraph) {
+		private mount(graph: DirectedGraph, opening: Opening | null) {
 			this.canvas.addClass('is-entering');
 			this.graph = graph;
 			let renderer = this.warmed;
+			const warmed = renderer !== null;
 			this.warmed = null;
-			if (renderer) renderer.setGraph(graph, 0);
+			if (renderer) renderer.setGraph(graph, 0, opening !== null);
 			else renderer = this.createRenderer(graph);
 			this.renderer = renderer;
 			this.controls.show();
 			this.sizing.reset();
 			this.sizing.update(this.canvas.clientWidth, this.canvas.clientHeight);
-			this.settleArrows();
-			renderer.zoomIn(this.duration(CAMERA_MS));
+			// A renderer set up ahead is following already.
+			if (opening && !warmed) renderer.startFollow();
+			this.settleArrows(!opening);
+			if (!opening) renderer.zoomIn(this.duration(CAMERA_MS));
 			// Styles must have applied once for the fade to run.
 			void this.canvas.offsetWidth;
 			this.canvas.removeClass('is-entering');
+		}
+
+		/** Starts an opening over, in the renderer there is. */
+		private reopen(renderer: Renderer, graph: DirectedGraph) {
+			this.graph = graph;
+			renderer.setGraph(graph, 0, true);
 		}
 
 		private update(
@@ -604,6 +716,7 @@ export function createGraphViewClass(host: ViewHost) {
 			this.lit.clear();
 			this.around.clear();
 			this.coloured = '';
+			this.links = [];
 			this.legend.hide();
 			this.canvas.removeClasses(['is-over-node', 'is-pressed', 'is-dragging']);
 			this.controls.hide();
@@ -620,6 +733,7 @@ export function createGraphViewClass(host: ViewHost) {
 				hoverMs: this.duration(ZOOM_MS),
 				node: (key, attributes) => this.styleNode(key, attributes),
 				lighting: () => this.lighting(),
+				edge: (_, { tone }) => this.palette![tone as keyof Palette],
 				contextLost: () => this.contextLost(),
 				zoomed: () => this.zoomed(),
 				now: () => this.now(),
@@ -681,6 +795,7 @@ export function createGraphViewClass(host: ViewHost) {
 					focus: new Set([key]),
 					nodes: new Set(there ? [key, ...graph.neighbors(key)] : [key]),
 					edges: new Set(there ? graph.edges(key) : []),
+					keep: this.colourLinks,
 				};
 				this.around.set(key, lit);
 			}
@@ -726,20 +841,35 @@ export function createGraphViewClass(host: ViewHost) {
 				this.core.groups,
 				(key) => this.facts(key),
 			);
-			const drawn = JSON.stringify([[...next.tints], next.legend]);
+			const links = this.colourLinks && held ? this.linkTypes(graph, held) : [];
+			const drawn = JSON.stringify([[...next.tints], next.legend, links]);
 			if (drawn === this.coloured) return;
 			this.coloured = drawn;
 			this.colours = next;
+			this.links = links;
 			// A row under the pointer is about to go, with no leave event.
 			if (this.hovering.current?.startsWith('\t')) this.hover(null);
 			this.showLegend(next.legend);
 			this.renderer?.restyle();
 		}
 
+		/** The link types drawn, coloured as among all those in the vault. */
+		private linkTypes(graph: DirectedGraph, held: MultiDirectedGraph): LinkRow[] {
+			const links = graph.mapEdges(
+				(key, { rels }, source, target): Link => ({
+					key,
+					source,
+					target,
+					rels: (rels ?? []) as string[],
+				}),
+			);
+			return linkRows(links, relTones(held.mapEdges((_, { rel }) => rel as string)));
+		}
+
 		private showLegend(rows: LegendRow[]) {
 			if (!this.palette) return;
 			this.legendRows.empty();
-			this.legend.toggle(rows.length > 0);
+			this.legend.toggle(rows.length + this.links.length > 0);
 			rows.forEach((row, i) => {
 				const item = this.legendRows.createDiv({
 					cls: 'link-graph-legend-row',
@@ -760,6 +890,36 @@ export function createGraphViewClass(host: ViewHost) {
 				for (const type of ['mouseenter', 'focus']) {
 					item.addEventListener(type, () => this.lightGroup(i, row.members));
 				}
+				for (const type of ['mouseleave', 'blur']) {
+					item.addEventListener(type, () => this.hover(null));
+				}
+			});
+			this.showLinkTypes();
+		}
+
+		private showLinkTypes() {
+			if (this.links.length === 0) return;
+			this.legendRows.createDiv({ cls: 'link-graph-legend-heading', text: 'Link types' });
+			this.links.forEach(({ name, tone, edges, nodes }, i) => {
+				const item = this.legendRows.createDiv({
+					cls: 'link-graph-legend-row',
+					attr: { tabindex: '0' },
+				});
+				const line = item.createSpan({ cls: 'link-graph-legend-line' });
+				if (tone) line.setCssProps({ '--link-graph-group': this.palette![tone] });
+				item.createSpan({ cls: 'link-graph-legend-name', text: name });
+				const light = () => {
+					// No node's key holds a tab.
+					const id = `\tlinks ${i}`;
+					this.lit.set(id, {
+						focus: new Set(),
+						nodes: new Set(nodes),
+						edges: new Set(edges),
+						keep: true,
+					});
+					this.hover(id);
+				};
+				for (const type of ['mouseenter', 'focus']) item.addEventListener(type, light);
 				for (const type of ['mouseleave', 'blur']) {
 					item.addEventListener(type, () => this.hover(null));
 				}
@@ -892,6 +1052,7 @@ export function createGraphViewClass(host: ViewHost) {
 				if (this.job === 'reshape') this.abandon();
 				// Hold the framing, or it rescales as the node is pulled outwards.
 				renderer.holdFrame();
+				this.progressive?.dragged.add(node);
 				this.canvas.addClass('is-dragging');
 				this.hover(node);
 				const from = renderer.toGraph(this.gesture.from);
@@ -930,7 +1091,8 @@ export function createGraphViewClass(host: ViewHost) {
 		/** Lets the layout answer to the sliders, in motion where that is wanted. */
 		private reshape(held: ReadonlySet<string> = new Set()) {
 			if (this.job === 'layout') {
-				this.reshapeAfter = true;
+				// A big graph half laid out starts over, with the sliders as they are.
+				this.reshapeAfter = !(this.progressive || this.reseed);
 				this.interrupt();
 				return;
 			}
@@ -938,8 +1100,9 @@ export function createGraphViewClass(host: ViewHost) {
 			if (!graph || !renderer || graph.order < 2) return;
 			this.abandon();
 			this.finishMoving();
-			// Or the picture rescales to fit, and spreading out cannot be seen.
-			renderer.holdFrame();
+			// Or the picture rescales to fit, and spreading out cannot be seen. An
+			// opening is followed until it rests.
+			if (!this.physics?.opening) renderer.holdFrame();
 			this.physics?.set(this.forces);
 			this.physics?.unfix();
 			if (this.livePhysics()) {
@@ -1021,9 +1184,9 @@ export function createGraphViewClass(host: ViewHost) {
 			this.loop.start();
 		}
 
-		private withinCap(): boolean {
+		private withinCap(order = this.graph?.order ?? 0): boolean {
 			const max = Platform.isMobile ? MAX_MOBILE_PHYSICS_NODES : MAX_PHYSICS_NODES;
-			return (this.graph?.order ?? 0) <= max;
+			return order <= max;
 		}
 
 		private livePhysics(): boolean {
@@ -1062,15 +1225,21 @@ export function createGraphViewClass(host: ViewHost) {
 				}
 			}
 			const { physics } = this;
+			let placed = false;
 			if (physics?.running) {
 				const ticks = this.ticks.take(now);
 				if (ticks > 0) {
-					physics.step(ticks);
+					const end = now + TICK_MS;
+					physics.step(ticks, () => this.now() >= end);
 					this.place(graph, physics);
+					placed = true;
 				}
 			} else {
 				this.ticks.reset();
 			}
+			// A big graph's framing moves with its redraws, not between them.
+			const framing =
+				!this.progressive && renderer.follow(!physics?.running);
 			const appearing = this.appearing && !this.appearing.by.done(now);
 			if (!appearing) this.appearing = null;
 			const resizing = renderer.easing();
@@ -1081,11 +1250,14 @@ export function createGraphViewClass(host: ViewHost) {
 			// The arrows too: with no easing they change between one frame and the next.
 			const target = `${this.hovering.current} ${this.arrows.value(now)}`;
 			// and what is lit, which is far cheaper.
-			if (this.restyling.due(resizing || Boolean(appearing), '')) renderer.refresh();
+			// Moved nodes are restyled anyway, so sizes need no second pass then.
+			if (this.restyling.due((resizing && !placed) || Boolean(appearing), '')) renderer.refresh();
 			else if (this.redraw.due(fading, target)) renderer.highlight();
 			// A pair that has faded out is done with.
 			this.hovering.prune(this.lit, now);
-			return Boolean(this.moving || appearing || resizing || fading || physics?.running);
+			return Boolean(
+				this.moving || appearing || resizing || fading || framing || physics?.running,
+			);
 		}
 
 		private hover(node: string | null) {
@@ -1106,13 +1278,21 @@ export function createGraphViewClass(host: ViewHost) {
 			renderer.resize();
 			if (size !== 'first') return;
 			renderer.fit(0);
+			if (this.unfinished()) {
+				renderer.startFollow();
+				this.loop.start();
+			}
 			this.settleArrows();
 		}
 
-		/** Draws the arrows as they should be at this zoom, without easing. */
-		private settleArrows() {
+		/**
+		 * Draws the arrows as they should be at this zoom, without easing. Just after a
+		 * full draw, `restyle` can be left off.
+		 */
+		private settleArrows(restyle = true) {
 			this.arrows = new Approach(arrowAlpha(this.renderer!.scale()));
-			this.renderer!.refresh();
+			if (restyle) this.renderer!.refresh();
+			else this.renderer!.highlight();
 		}
 
 		private zoomed() {
@@ -1129,7 +1309,10 @@ export function createGraphViewClass(host: ViewHost) {
 			const { next } = modeButton(clickAction);
 			this.config.set('clickAction', next);
 			this.showMode(next);
-			if (this.job === 'layout') this.interrupt();
+			// The mode changes no positions, so a graph already opening carries on.
+			if (this.job === 'layout') {
+				if (!this.progressive) this.interrupt();
+			}
 			else if (this.job === 'reshape') this.reshape();
 		}
 

@@ -11,6 +11,8 @@ export interface Lit {
 	focus: Set<string>;
 	nodes: Set<string>;
 	edges: Set<string>;
+	/** Its links keep their own colours rather than taking the accent. */
+	keep?: boolean;
 }
 
 export interface Layer {
@@ -33,6 +35,8 @@ export const FOCUS = SLOTS;
 export class Slots {
 	private taken: ({ key: string; lit: Lit } | null)[] = new Array<null>(SLOTS).fill(null);
 	readonly weights = new Float32Array(SLOTS);
+	/** The weights of those whose links take the accent. */
+	readonly accents = new Float32Array(SLOTS);
 	/** All the weights together, which fades what is part of none. */
 	all = 0;
 	nodes = new Map<string, number>();
@@ -69,8 +73,11 @@ export class Slots {
 		}
 		this.all = layers.reduce((sum, layer) => sum + layer.weight, 0);
 		this.weights.fill(0);
+		this.accents.fill(0);
 		this.taken.forEach((slot, i) => {
-			if (slot) this.weights[i] = wanted.get(slot.key)!.weight;
+			if (!slot) return;
+			this.weights[i] = wanted.get(slot.key)!.weight;
+			if (!slot.lit.keep) this.accents[i] = this.weights[i]!;
 		});
 		if (!changed) return null;
 
@@ -97,6 +104,7 @@ export class Slots {
 	reset(): void {
 		this.taken.fill(null);
 		this.weights.fill(0);
+		this.accents.fill(0);
 		this.all = 0;
 		this.nodes.clear();
 		this.edges.clear();

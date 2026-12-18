@@ -16,6 +16,8 @@ import {
 import {
 	Approach,
 	coreScale,
+	Extent,
+	Framing,
 	FADED_VISIBILITY,
 	HOVER_TAU_MS,
 	LABEL_PLACEMENT,
@@ -50,6 +52,8 @@ export interface RendererOptions {
 	/** A node's look when nothing is hovered; `opacity` is how much of it is there. */
 	node(key: string, attributes: Record<string, unknown>): Look;
 	lighting(): Lighting;
+	/** A link's own colour, if it has one. */
+	edge(key: string, attributes: Record<string, unknown>): string | undefined;
 	/** The graphics context went and has not come back; the pane is blank. */
 	contextLost(): void;
 	/** The camera moved. */
@@ -73,7 +77,8 @@ export interface RendererOptions {
 
 export interface Renderer {
 	/** `tau` eases node sizes to what suits the new graph; 0 is at once. */
-	setGraph(graph: DirectedGraph, tau: number): void;
+	/** `follow` is `startFollow`, in time for the one full draw this makes. */
+	setGraph(graph: DirectedGraph, tau: number, follow?: boolean): void;
 	configure(options: { arrows: boolean }): void;
 	setTheme(theme: Theme): void;
 	/** Draws again, asking for every node's and edge's look. */
@@ -88,6 +93,16 @@ export interface Renderer {
 	/** Stops the framing following the nodes, so that one can be dragged outwards. */
 	holdFrame(): void;
 	releaseFrame(): void;
+	/**
+	 * Keeps the graph framed as it spreads, until the camera is panned or zoomed, or
+	 * the framing is held or released.
+	 */
+	startFollow(): void;
+	/**
+	 * Moves that framing on. `settled` says the graph has come to rest, and `snap`
+	 * jumps rather than eases. Returns whether it has further to go.
+	 */
+	follow(settled: boolean, snap?: boolean): boolean;
 	/** Frames the whole graph. */
 	fit(ms: number): void;
 	/** The zoom as the core graph would name it. */
@@ -152,6 +167,9 @@ interface Uniforms {
 
 const FADE = (1 - FADED_VISIBILITY).toFixed(3);
 
+/** No colour of its own: the shader goes by the alpha. */
+const NO_TINT = 'rgba(0, 0, 0, 0)';
+
 /** `member` and `focus` of an item's bits, as `Slots.stance` has them. */
 export const STANCE = `
 float lit_share(float bits, int from) {
@@ -160,6 +178,14 @@ float lit_share(float bits, int from) {
 	vec4 high = vec4(float(set >> 4 & 1), float(set >> 5 & 1), float(set >> 6 & 1), float(set >> 7 & 1));
 	return min(dot(low, u_weights0) + dot(high, u_weights1), 1.0);
 }`;
+
+/**
+ * A link's colour. Lit, it takes on the accent where `accent` says so; where it
+ * keeps its own, a plain one brightens to the text colour instead.
+ */
+export const LINE_COLOUR = `
+	vec4 plain = u_line + (u_text - u_line) * max(member - accent, 0.0);
+	vec4 line = mix(tinted ? v_tint : plain, u_focused, accent);`;
 
 /**
  * A layer's uniforms, read each time its program draws. Sigma sets these itself
@@ -183,6 +209,8 @@ function uniforms(uniform: Uniforms, names: ('line' | 'focused' | 'background' |
 	return [
 		four('u_weights0', () => uniform.slots.weights.subarray(0, 4)),
 		four('u_weights1', () => uniform.slots.weights.subarray(4)),
+		four('u_accents0', () => uniform.slots.accents.subarray(0, 4)),
+		four('u_accents1', () => uniform.slots.accents.subarray(4)),
 		one('u_all', () => Math.min(uniform.slots.all, 1)),
 		one('u_arrows', () => uniform.arrows),
 		...names.map((name) => four(`u_${name}`, () => uniform[name])),
@@ -207,7 +235,7 @@ function nodePrimitives(
 		attributes: [...layerFill().attributes, litAttribute()],
 		// Sigma hands a node layer its attributes, then its uniforms.
 		glsl: `${STANCE}
-vec4 layer_lit(vec4 colour, float bits, vec4 w0, vec4 w1, float all_, float arrows, vec4 focused, vec4 background) {
+vec4 layer_lit(vec4 colour, float bits, vec4 w0, vec4 w1, vec4 a0, vec4 a1, float all_, float arrows, vec4 focused, vec4 background) {
 	float member = lit_share(bits, 0);
 	vec3 rgb = mix(colour.rgb, u_focused.rgb, lit_share(bits, ${FOCUS}));
 	return vec4(mix(rgb, u_background.rgb, ${FADE} * (u_all - member)), colour.a);
@@ -224,15 +252,33 @@ function edgePrimitives(
 	const layer = {
 		name: 'lit',
 		uniforms: uniforms(uniform, ['line', 'focused', 'text']),
-		attributes: [litAttribute()],
+		attributes: [
+			litAttribute(),
+			{
+				name: 'tint',
+				size: 4 as const,
+				type: WebGL2RenderingContext.UNSIGNED_BYTE,
+				normalized: true,
+				source: 'tint',
+			},
+		],
 		glsl: `${STANCE}
 vec4 layer_lit(EdgeContext ctx) {
 	float member = lit_share(v_lit, 0);
 	float left = 1.0 - ${FADE} * (u_all - member);
 	// Below 0 when arrows are off, and the whole line is one colour.
 	bool head = u_arrows >= 0.0 && ctx.distanceToTarget < ${ARROW.lengthRatio.toFixed(3)} * ctx.thickness;
-	if (head) return vec4(u_text.rgb, u_text.a * u_arrows * left);
-	vec4 line = mix(u_line, u_focused, member);
+	bool tinted = v_tint.a > 0.0;
+	// As lit_share, over those alone whose links take the accent.
+	int set = int(v_lit + 0.5);
+	vec4 low = vec4(float(set & 1), float(set >> 1 & 1), float(set >> 2 & 1), float(set >> 3 & 1));
+	vec4 high = vec4(float(set >> 4 & 1), float(set >> 5 & 1), float(set >> 6 & 1), float(set >> 7 & 1));
+	float accent = min(dot(low, u_accents0) + dot(high, u_accents1), 1.0);
+	${LINE_COLOUR}
+	// A coloured link's head is of its colour, at twice the strength of a plain one.
+	if (head) return tinted
+		? vec4(line.rgb, min(u_arrows * 2.0, 1.0) * left)
+		: vec4(u_text.rgb, u_text.a * u_arrows * left);
 	return vec4(line.rgb, line.a * left);
 }`,
 	};
@@ -340,14 +386,23 @@ export function createRenderer(
 			const lit = slots.nodes.get(key) ?? 0;
 			return { color: look.colour, zIndex: Slots.member(lit) ? 1 : 0, size, lit };
 		},
-		edgeReducer: (key) => {
+		edgeReducer: (key, _, attributes) => {
 			const lit = slots.edges.get(key) ?? 0;
-			return { head: arrows ? 'arrow' : 'none', zIndex: Slots.member(lit) ? 1 : 0, lit };
+			const tint = options.edge(key, attributes);
+			// What is lit goes over the rest, and a coloured link over a plain one.
+			const zIndex = (Slots.member(lit) ? 2 : 0) + (tint ? 1 : 0);
+			return { head: arrows ? 'arrow' : 'none', zIndex, lit, tint: tint ?? NO_TINT };
 		},
 	});
 
 	const camera = sigma.getCamera();
-	camera.on('updated', () => options.zoomed());
+	/** Set while the framing follows the graph. */
+	let framing: Framing | null = null;
+	camera.on('updated', () => {
+		// Ours moves the frame, never the camera, so this is someone's own doing.
+		framing = null;
+		options.zoomed();
+	});
 
 	const ruler = createEl('canvas').getContext('2d');
 	const textWidth = textWidths((text, font) => {
@@ -448,6 +503,50 @@ export function createRenderer(
 		options.zoomed();
 	};
 	measure(0);
+
+	const extent = (of: DirectedGraph = sigma.getGraph()): Extent => {
+		const x: [number, number] = [Infinity, -Infinity];
+		const y: [number, number] = [Infinity, -Infinity];
+		of.forEachNode((_, attributes) => {
+			const at = attributes as unknown as Point;
+			x[0] = Math.min(x[0], at.x);
+			x[1] = Math.max(x[1], at.x);
+			y[0] = Math.min(y[0], at.y);
+			y[1] = Math.max(y[1], at.y);
+		});
+		return { x, y };
+	};
+	/** Frames `next` before sigma first processes it. */
+	const startFollow = (next: DirectedGraph) => {
+		// A camera already panned or zoomed stays with the reader.
+		const { x, y, ratio } = camera.getState();
+		if (x !== 0.5 || y !== 0.5 || ratio !== 1) return false;
+		framing = new Framing();
+		const { width, height } = sigma.getDimensions();
+		if (width <= 1 || height <= 1 || next.order < 2) return false;
+		const least: [number, number] = [width * pixelRatio, height * pixelRatio];
+		sigma.setCustomBBox(framing.step(options.now(), () => extent(next), least).box);
+		return true;
+	};
+	const follow = (settled: boolean, snap = false) => {
+		const { width, height } = sigma.getDimensions();
+		if (!framing || width <= 1 || height <= 1 || sigma.getGraph().order < 2) return false;
+		// No closer than core's scale 1: the seeded positions are a tight knot.
+		const least: [number, number] = [width * pixelRatio, height * pixelRatio];
+		const step = framing.step(options.now(), () => extent(), settled ? null : least, snap);
+		if (step.done) {
+			framing = null;
+			// As it would have been framed without any of this.
+			sigma.setCustomBBox(null);
+			sigma.refresh();
+			measure(HOVER_TAU_MS);
+			return false;
+		}
+		sigma.setCustomBBox(step.box);
+		if (step.aimed) measure(snap ? 0 : HOVER_TAU_MS);
+		sigma.scheduleRefresh();
+		return true;
+	};
 
 	// sigma asks the browser for the context back, which it may never give.
 	const stage = sigma.getStageCanvas();
@@ -589,7 +688,7 @@ export function createRenderer(
 	sigma.on('doubleClickStage', ({ event }) => doubleClick(labelAt(event), event));
 
 	return {
-		setGraph: (next, tau) => {
+		setGraph: (next, tau, following) => {
 			if (circle !== null && !next.hasNode(circle)) circle = null;
 			if (over !== null && !next.hasNode(over)) point(null);
 			// The pane may have changed since this was set up with no graph.
@@ -597,6 +696,7 @@ export function createRenderer(
 			// What is pinned must be known as the new graph is first styled.
 			slots.reset();
 			light();
+			if (following) startFollow(next);
 			sigma.setGraph(next);
 			measure(tau);
 		},
@@ -635,11 +735,22 @@ export function createRenderer(
 			camera.setState({ ratio: 1.15 });
 			void camera.animate({ ratio: 1 }, { duration: ms, easing: 'cubicOut' });
 		},
+		startFollow: () => {
+			if (!startFollow(sigma.getGraph())) return;
+			sigma.scheduleRefresh();
+			measure(0);
+		},
+		follow,
 		holdFrame: () => {
+			framing = null;
 			if (!sigma.getCustomBBox()) sigma.setCustomBBox(sigma.getBBox());
 		},
-		releaseFrame: () => void sigma.setCustomBBox(null),
+		releaseFrame: () => {
+			framing = null;
+			sigma.setCustomBBox(null);
+		},
 		fit: (ms) => {
+			framing = null;
 			const camera = sigma.getCamera();
 			// Re-framing after a drag jumps, so first put the camera where the picture
 			// stays as it is, then glide from there.

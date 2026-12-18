@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-link-graph",
-	"version": "0.0.3",
+	"version": "0.0.4",
 	"description": "Typed link graph of your vault: a graph view for Bases, an export file that stays up to date, and command-line queries.",
 	"main": "main.js",
 	"type": "module",

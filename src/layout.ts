@@ -30,11 +30,17 @@ export interface Plan {
 	work: Work;
 	/** The nodes that stay put while the new ones settle. */
 	held: ReadonlySet<string>;
+	/** What moves the nodes; null when nothing has to. */
+	physics: Physics | null;
 	/**
 	 * The graph, with everything in its place. Nodes that were to stay put go where
 	 * `current` has them now, which a drag may have changed since the plan was made.
+	 * Those in `except` are left as they are. It may be called while work remains.
 	 */
-	finish(current?: (key: string) => Point | undefined): DirectedGraph;
+	finish(
+		current?: (key: string) => Point | undefined,
+		except?: ReadonlySet<string>,
+	): DirectedGraph;
 }
 
 /**
@@ -61,7 +67,9 @@ export function planLayout(
 		// Only the position carries over; everything else comes from the new graph.
 		graph.addNode(key, { label, kind, attachment, x: at?.x ?? 0, y: at?.y ?? 0 });
 	}
-	for (const { source, target } of edges) graph.addDirectedEdge(source, target);
+	for (const { source, target, rels, tone } of edges) {
+		graph.addDirectedEdge(source, target, rels ? { rels, tone } : {});
+	}
 	graph.forEachNode((key) => {
 		graph.setNodeAttribute(key, 'size', nodeSize(graph.degree(key)));
 	});
@@ -100,11 +108,16 @@ export function planLayout(
 		ticks,
 		work,
 		held,
-		finish: (current = () => undefined) => {
-			graph.forEachNode((key) => {
-				const at = (held.has(key) ? current(key) : undefined) ?? physics?.at(key);
-				if (at) graph.mergeNodeAttributes(key, { x: at.x, y: at.y });
-			});
+		physics,
+		finish: (current = () => undefined, except) => {
+			graph.updateEachNodeAttributes(
+				(key, attributes) => {
+					if (except?.has(key)) return attributes;
+					const at = (held.has(key) ? current(key) : undefined) ?? physics?.at(key);
+					return at ? Object.assign(attributes, { x: at.x, y: at.y }) : attributes;
+				},
+				{ attributes: ['x', 'y'] },
+			);
 			return graph;
 		},
 	};
