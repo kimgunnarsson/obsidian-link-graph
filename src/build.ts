@@ -45,6 +45,11 @@ export function relFromKey(key: string): string {
 	return key.replace(/(\.\d+)+$/, '');
 }
 
+/** One node per missing note, however the link to it is spelled. */
+export function missingKey(linkpath: string): string {
+	return `unresolved:${linkpath.replace(/\.md$/i, '').normalize('NFC').toLowerCase()}`;
+}
+
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** `[[a]]` written without quotes, which YAML reads as `[["a"]]`. */
@@ -167,9 +172,8 @@ export function build<F extends FileRef>(
 		} else {
 			if (!options.unresolved) return;
 			if (excludesPath(path)) return;
-			// One node per missing note, however the link to it is spelled.
 			const name = path.replace(/\.md$/i, '');
-			target = `unresolved:${name.normalize('NFC').toLowerCase()}`;
+			target = missingKey(path);
 			if (!graph.hasNode(target)) {
 				graph.addNode(target, { label: name, unresolved: true });
 			} else if (name < (graph.getNodeAttribute(target, 'label') as string)) {

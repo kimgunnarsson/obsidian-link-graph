@@ -184,6 +184,13 @@ system asks for reduced motion. An excluded note that the base lists is drawn on
 stops at 3,000 nodes (1,000 on mobile). After disabling and re-enabling the plugin, open bases
 come back; a graph embedded in a note needs the note reopened.
 
+## For other plugins
+
+A running Link Graph offers a read-only API as `app.plugins.plugins['link-graph'].api`: the
+notes, their typed links, and a callback after each build. It hands out copies, and excluded
+notes are unknown to it. The types are in `src/api.ts`. The API may load after your plugin, so
+listen for `link-graph:api` on `app.workspace`, which is triggered when it arrives or goes away.
+
 ## Output formats
 
 JSON is on by default. CSV, GraphML, GEXF, N-Triples and JSON-LD can be turned on in the settings; at least one

@@ -8,6 +8,7 @@ import {
 	WorkspaceLeaf,
 } from 'obsidian';
 import type { MultiDirectedGraph } from 'graphology';
+import { API_EVENT, createApi, type LinkGraphApi } from './api';
 import { showsViewType } from './base-file';
 import { build } from './build';
 import { cliCommands, registerCommands } from './cli';
@@ -30,6 +31,9 @@ export default class LinkGraphPlugin extends Plugin {
 	private rebuildOnClose = false;
 	private graphs = new GraphCache(() => this.buildGraph());
 	private views = new Set<{ destroy(): void }>();
+	private apiListeners = new Set<() => void>();
+	/** For other plugins. Null while this one is not running. */
+	api: LinkGraphApi | null = null;
 
 	async onload() {
 		this.writer = new ExportWriter(this.app.vault);
@@ -40,7 +44,7 @@ export default class LinkGraphPlugin extends Plugin {
 			rebuild: () => this.rebuild(),
 			invalidate: () => this.graphs.invalidate(),
 			refreshViews: () => {
-				if (this.views.size > 0) this.graphs.refresh();
+				if (this.views.size + this.apiListeners.size > 0) this.graphs.refresh();
 			},
 			notify: (message) => void new Notice(message),
 			logError: (message, error) => console.error(message, error),
@@ -57,6 +61,7 @@ export default class LinkGraphPlugin extends Plugin {
 		});
 
 		this.registerQueries();
+		this.publishApi();
 		const registered = this.registerGraphView();
 		// Ready already means the plugin was enabled with the app running.
 		const enabledLate = this.app.workspace.layoutReady;
@@ -79,6 +84,9 @@ export default class LinkGraphPlugin extends Plugin {
 	}
 
 	onunload() {
+		this.api = null;
+		this.apiListeners.clear();
+		this.app.workspace.trigger(API_EVENT);
 		this.scheduler.stop();
 		// Obsidian leaves open views loaded when a plugin is disabled.
 		for (const view of [...this.views]) view.destroy();
@@ -109,6 +117,34 @@ export default class LinkGraphPlugin extends Plugin {
 	setWritesHere(value: boolean) {
 		setWritesHere(this.app, value);
 		this.rebuildOnClose = true;
+	}
+
+	private publishApi() {
+		this.register(
+			this.graphs.subscribe((event) => {
+				if (event !== 'fresh') return;
+				for (const listener of [...this.apiListeners]) {
+					try {
+						listener();
+					} catch (error) {
+						// A fault in another plugin must not stop the export.
+						console.error('A Link Graph API listener failed', error);
+					}
+				}
+			}),
+		);
+		this.api = createApi({
+			graph: () =>
+				this.app.workspace.layoutReady ? this.graphs.forView(this.scheduler.pending) : null,
+			resolve: (linkpath, from) =>
+				this.app.metadataCache.getFirstLinkpathDest(linkpath, from)?.path ?? null,
+			parseLink: parseLinktext,
+			subscribe: (callback) => {
+				this.apiListeners.add(callback);
+				return () => void this.apiListeners.delete(callback);
+			},
+		});
+		this.app.workspace.trigger(API_EVENT);
 	}
 
 	private registerQueries() {
